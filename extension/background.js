@@ -212,8 +212,21 @@ async function rmRequireFields(issue, link, names) {
   }
   const extra = { ...(link.extraFields || {}) };
   const known = [];
+  const auto = [];
+  let sevPatch = null;
   for (const name of names) {
     const lc = name.toLowerCase();
+    // Severity-like fields are filled from the bug's own severity — no need to ask the tester.
+    const sev = /severity|criticality|impact/i.test(name) && setup && setup.fields.find((x) => x.name.toLowerCase() === lc && x.values.length);
+    if (sev) {
+      const map = { ...RM.defaultSeverityMap(sev.values), ...((link.severityField && link.severityField.id === sev.id && link.severityMap) || {}) };
+      if (Object.values(map).some(Boolean)) {
+        sevPatch = { severityField: { id: sev.id, name: sev.name }, severityMap: map, severityFieldChosen: true };
+        delete extra[sev.id];
+        auto.push(sev.name);
+        continue;
+      }
+    }
     let id = Object.keys(extra).find((k) => String(extra[k].name || '').toLowerCase() === lc);
     const f = setup && setup.fields.find((x) => x.name.toLowerCase() === lc);
     if (!id && f) id = String(f.id);
@@ -221,19 +234,19 @@ async function rmRequireFields(issue, link, names) {
     extra[id] = { ...(extra[id] || {}), name: (f && f.name) || extra[id].name || name, mode: extra[id] && extra[id].mode === 'fixed' && extra[id].value ? 'fixed' : 'ask', values: (f && f.values) || extra[id].values || [], multiple: !!((f && f.multiple) || (extra[id] && extra[id].multiple)) };
     known.push(extra[id].name);
   }
-  if (known.length) {
+  if (known.length || auto.length) {
     const ps = await K.db.getProjects();
     const p = ps.find((x) => x.id === K.db.projectOf(issue));
     if (p && p.redmine) {
-      p.redmine = { ...p.redmine, extraFields: extra };
+      p.redmine = { ...p.redmine, ...(sevPatch || {}), extraFields: extra };
       await K.db.saveProjects(ps);
     }
   }
-  return known;
+  return { known, auto, unknown: names.filter((n) => !known.includes(n) && !auto.includes(n)) };
 }
 
 /** Create the Redmine issue (with screenshots) or update its subject/description. Mutates issue.redmine. */
-async function rmPush(issue) {
+async function rmPush(issue, retried = false) {
   const cfg = await rmConfig();
   const link = cfg && (await rmLink(issue));
   if (!cfg || !link) return { skipped: true };
@@ -280,11 +293,13 @@ async function rmPush(issue) {
     // bug of this project from now on, and tell the tester exactly what to do.
     const names = RM.blankFieldNames(e.message);
     if (!names.length) throw e;
-    const known = await rmRequireFields(issue, link, names);
+    const { known, auto, unknown } = await rmRequireFields(issue, link, names);
+    // Severity was the only thing missing and is now set up: send again straight away.
+    if (!retried && auto.length && !known.length && !unknown.length) return rmPush(issue, true);
     throw new Error(
       known.length
         ? `Redmine needs ${known.map((n) => `“${n}”`).join(' and ')} for this project. Open the bug, choose it and save again.`
-        : `Redmine needs ${names.map((n) => `“${n}”`).join(' and ')}, which isn't set up here yet — open Settings → Redmine and set it for this project.`
+        : `Redmine needs ${(unknown.length ? unknown : names).map((n) => `“${n}”`).join(' and ')}, which isn't set up here yet — open Settings → Redmine and set it for this project.`
     );
   }
   const st = created.status || {};

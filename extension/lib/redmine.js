@@ -115,6 +115,22 @@
     } catch {
       /* no issues readable yet — fields can't be detected */
     }
+    // Custom fields are shared across Redmine projects. A new project with no bugs yet tells us nothing,
+    // so also learn field names and values from recent bugs in every project this account can see.
+    const global = new Map();
+    try {
+      const d = await R.call(cfg, 'GET', '/issues.json', { query: { status_id: '*', limit: 100, sort: 'id:desc' } });
+      for (const i of (d && d.issues) || [])
+        for (const c of i.custom_fields || []) {
+          if (!global.has(c.id)) global.set(c.id, { id: c.id, name: c.name, counts: new Map(), multiple: false });
+          const g = global.get(c.id);
+          const vals = Array.isArray(c.value) ? c.value : c.value == null || c.value === '' ? [] : [c.value];
+          if (Array.isArray(c.value) || c.multiple) g.multiple = true;
+          for (const v of vals) g.counts.set(String(v), (g.counts.get(String(v)) || 0) + 1);
+        }
+    } catch {
+      /* fine — the project sample is used alone */
+    }
     // Fields enabled on the project but not used on recent issues yet (names only; values unknown to non-admins).
     try {
       const d = await R.call(cfg, 'GET', `/projects/${encodeURIComponent(projectId)}.json`, { query: { include: 'issue_custom_fields' } });
@@ -123,6 +139,16 @@
     } catch {
       /* older Redmine — the issue sample above is enough */
     }
+    // Fill in values the project itself hasn't used yet from the cross-project sample.
+    for (const f of fields.values()) {
+      const g = global.get(f.id);
+      if (!g) continue;
+      if (g.multiple) f.multiple = true;
+      for (const [v, n] of g.counts) if (!f.counts.has(v)) f.counts.set(v, n / 1000); // project's own values rank first
+    }
+    // A brand-new project (no bugs, no field list): offer the fields used elsewhere, marked as "seen elsewhere".
+    if (!fields.size)
+      for (const g of global.values()) fields.set(g.id, { id: g.id, name: g.name, counts: new Map(g.counts), filled: 0, multiple: g.multiple, elsewhere: true });
     const members = [];
     try {
       for (let offset = 0; offset < 1000; offset += 100) {
@@ -141,6 +167,7 @@
         id: f.id,
         name: f.name,
         multiple: f.multiple,
+        elsewhere: !!f.elsewhere,
         usedOn: sampled ? f.filled / sampled : 0,
         values: [...f.counts.entries()].sort((a, b) => b[1] - a[1]).map(([v]) => v),
       })),
