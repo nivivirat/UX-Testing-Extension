@@ -1,5 +1,9 @@
 // Settings page (opened from the toolbar's ⚙ / "Manage projects"). Runs in the extension's own
 // origin, so it reads and writes the same IndexedDB as the background worker directly.
+//
+// Layout: Projects (list → one page per project, holding EVERYTHING about that project, including its
+// Redmine link) · Redmine (connection, sync switches, advanced status/priority mapping) · Rounds ·
+// Preferences · Backup.
 (() => {
   'use strict';
   const K = window.KQA;
@@ -24,26 +28,48 @@
         res && res.ok ? resolve(res.result) : reject(new Error((res && res.error) || 'No response'));
       })
     );
+  const savedFlash = (id) => {
+    const el = $(id);
+    if (!el) return;
+    el.hidden = false;
+    clearTimeout(el._t);
+    el._t = setTimeout(() => (el.hidden = true), 1500);
+  };
 
-  // ---------- routing (#projects, #projects/new, #preferences, #backup) ----------
+  // ---------- routing: #projects · #projects/new · #projects/<id> · #redmine · #rounds · #preferences · #backup ----------
   function route() {
     const [section, sub] = (location.hash.replace('#', '') || 'projects').split('/');
-    const SECTIONS = ['rounds', 'projects', 'redmine', 'preferences', 'backup'];
+    const SECTIONS = ['projects', 'redmine', 'rounds', 'preferences', 'backup'];
     const sec = SECTIONS.includes(section) ? section : 'projects';
-    for (const s of SECTIONS) $('s-' + s).hidden = s !== sec;
+    const onProject = sec === 'projects' && !!sub;
+    $('s-projects').hidden = sec !== 'projects' || onProject;
+    $('s-project').hidden = !onProject;
+    for (const s of SECTIONS.slice(1)) $('s-' + s).hidden = s !== sec;
     document.querySelectorAll('[data-nav]').forEach((a) => (a.dataset.nav === sec ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
-    if (sec === 'projects') {
-      renderProjects();
-      if (sub === 'new') openForm(null);
-    }
+    closeV();
+    if (sec === 'projects') (onProject ? renderProject(sub === 'new' ? null : decodeURIComponent(sub)) : renderProjects());
     if (sec === 'preferences') renderPrefs();
     if (sec === 'rounds') renderRounds();
     if (sec === 'redmine') renderRedmine();
+    renderTop();
+    window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', route);
 
+  const getRm = async () => (await db.getMeta('redmine')) || {};
+  const rmConnected = (c) => !!(c && c.url && c.key && c.statuses && c.enabled !== false);
+
+  async function renderTop() {
+    const c = await getRm();
+    const a = $('topConn');
+    a.hidden = false;
+    a.className = 'conn' + (rmConnected(c) ? ' on' : '');
+    a.innerHTML = rmConnected(c) ? `<span class="cdot"></span>Redmine · ${esc((c.user && c.user.name) || 'connected')}` : '<span class="cdot"></span>Redmine not connected';
+    const [ps] = await Promise.all([db.getProjects()]);
+    $('navWarn').hidden = !ps.some((p) => health(p, c).some((h) => h.level === 'warn'));
+  }
+
   // ---------- projects ----------
-  let editing = null; // project id being edited, or null for "new"
   const codeFrom = (name) =>
     name
       .split(/\s+/)
@@ -59,119 +85,374 @@
       return '';
     }
   };
+  const SEV_LEVELS = () => K.SEVERITIES.map(([k, l]) => ({ k, l }));
+
+  /** What needs attention on a project: [{ level: 'warn' | 'info', text, fix? }] */
+  function health(p, c) {
+    const out = [];
+    const link = p.redmine && p.redmine.projectId ? p.redmine : null;
+    if (!p.origin) out.push({ level: 'warn', text: 'No site set — bugs only reach this project while it is the active one.', fix: 'site' });
+    if (rmConnected(c)) {
+      if (!link) out.push({ level: 'warn', text: 'Not linked to a Redmine project — its bugs are not sent to Redmine.', fix: 'redmine' });
+      else {
+        if (!link.severityField) out.push({ level: 'warn', text: 'No Severity field chosen — if Redmine requires Severity, it will refuse these bugs.', fix: 'redmine' });
+        else {
+          const map = link.severityMap || {};
+          const missing = SEV_LEVELS().filter(({ k }) => !map[k]);
+          if (missing.length && missing.length < 4)
+            out.push({ level: 'warn', text: `No Redmine Severity value for ${missing.map((m) => m.l).join(', ')} — the nearest level's value is used.`, fix: 'redmine' });
+          else if (missing.length === 4) out.push({ level: 'warn', text: 'No Severity values chosen — Redmine may refuse these bugs.', fix: 'redmine' });
+        }
+        const ask = Object.values(link.extraFields || {}).filter((f) => f && f.mode === 'ask');
+        if (ask.length) out.push({ level: 'info', text: `Asks for ${ask.map((f) => f.name).join(', ')} on each bug.` });
+      }
+    }
+    return out;
+  }
+  const healthHtml = (items, withFix) =>
+    items
+      .map(
+        (h) =>
+          `<div class="hl ${h.level}"><span class="hi">${h.level === 'warn' ? '!' : 'i'}</span><span>${esc(h.text)}</span>${
+            withFix && h.fix ? `<button type="button" class="lnk" data-fix="${h.fix}">${h.fix === 'site' ? 'Add site' : 'Fix'}</button>` : ''
+          }</div>`
+      )
+      .join('');
 
   async function renderProjects() {
-    const [ps, active, issues] = await Promise.all([db.getProjects(), db.getActiveProjectId(), db.getAllIssues()]);
+    const [ps, active, issues, c] = await Promise.all([db.getProjects(), db.getActiveProjectId(), db.getAllIssues(), getRm()]);
     const count = (id) => issues.filter((i) => db.projectOf(i) === id).length;
     const open = (id) => issues.filter((i) => db.projectOf(i) === id && ['open', 'reopened'].includes(K.normStatus(i.status))).length;
-    $('projList').innerHTML = ps
-      .map((p) => {
-        const n = count(p.id);
-        return `<div class="prow" data-id="${esc(p.id)}">
-          <div>
-            <div class="pt">${esc(p.name)}${p.id === active ? '<span class="badge">Active</span>' : ''}</div>
-            <div class="pm"><span>${esc(p.environment)}</span><span>Prefix <span class="mono">${esc(p.code)}</span></span>${p.origin ? `<span>${esc(host(p.origin))}</span>` : ''}<span>${n} issue${n === 1 ? '' : 's'}${n ? ` · ${open(p.id)} open` : ''}</span></div>
-          </div>
-          <div class="pact">
-            ${p.id === active ? '' : '<button class="btn sm ghost" data-a="activate">Set active</button>'}
-            <button class="btn sm" data-a="edit">Edit</button>
-            <button class="btn sm ghost danger" data-a="delete" ${n || ps.length < 2 ? `disabled title="${ps.length < 2 ? 'The only project cannot be deleted' : 'Delete its issues first'}"` : ''}>Delete</button>
-          </div>
-        </div>`;
-      })
-      .join('') || '<div class="empty">No projects yet.</div>';
+    $('projList').innerHTML =
+      ps
+        .map((p) => {
+          const n = count(p.id);
+          const link = p.redmine && p.redmine.projectId ? p.redmine : null;
+          const dest = !rmConnected(c)
+            ? ''
+            : link
+              ? `<span class="dest"><span class="ddot on"></span>Redmine: <b>${esc(link.projectName || '#' + link.projectId)}</b>${link.trackerName ? ` · ${esc(link.trackerName)}` : ''}${link.assigneeName ? ` · ${esc(link.assigneeName)}` : ''}</span>`
+              : ''; // the warning below says it
+          return `<a class="pcard" href="#projects/${encodeURIComponent(p.id)}">
+            <div class="ph">
+              <span class="pn">${esc(p.name)}</span>
+              <span class="tag">${esc(p.environment || '')}</span>
+              ${p.id === active ? '<span class="tag blue">Active</span>' : ''}
+              <span class="sp"></span>
+              <span class="chev r"></span>
+            </div>
+            <div class="pm">
+              <span>${p.origin ? esc(host(p.origin)) : '<i>No site</i>'}</span>
+              <span>${n} issue${n === 1 ? '' : 's'}${n ? ` · ${open(p.id)} open` : ''}</span>
+              <span class="mono">${esc(p.code)}-…</span>
+            </div>
+            ${dest}
+            ${healthHtml(health(p, c).filter((h) => h.level === 'warn'), false)}
+          </a>`;
+        })
+        .join('') || '<div class="card empty">No projects yet.</div>';
   }
 
+  // ----- one project -----
+  let cur = null; // project id on screen; null = creating
   function setEnv(v) {
     $('pEnv').innerHTML = ENVS.map((e) => `<button type="button" role="radio" data-env="${e}" aria-checked="${e === v}">${e}</button>`).join('');
   }
-  $('pEnv').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-env]');
-    if (b) setEnv(b.dataset.env);
-  });
   const envValue = () => ($('pEnv').querySelector('[aria-checked="true"]') || {}).dataset?.env || 'UAT';
-
   async function updatePreview() {
     const s = await db.getSettings();
     const code = ($('pCode').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || codeFrom($('pName').value)).slice(0, 8);
     $('idPreview').textContent = `${code}-${s.reporter || 'QA'}-001`;
+    $('pCode').placeholder = codeFrom($('pName').value || 'QA');
   }
-  $('pName').addEventListener('input', updatePreview);
-  $('pCode').addEventListener('input', updatePreview);
 
-  async function openForm(id) {
-    editing = id;
-    const p = id ? (await db.getProjects()).find((x) => x.id === id) : null;
-    $('formTitle').textContent = p ? 'Edit project' : 'New project';
-    $('saveForm').textContent = p ? 'Save' : 'Create project';
+  async function renderProject(id) {
+    cur = id;
+    const [ps, active, issues, c] = await Promise.all([db.getProjects(), db.getActiveProjectId(), db.getAllIssues(), getRm()]);
+    const p = id ? ps.find((x) => x.id === id) : null;
+    if (id && !p) return (location.hash = '#projects');
+    const creating = !p;
+    $('pdCrumb').textContent = creating ? 'New project' : p.name;
+    $('pdTitle').textContent = creating ? 'New project' : p.name;
+    $('pdSub').textContent = creating ? 'Name it, then add its site so bugs land in the right place.' : `${p.environment} · ${issues.filter((i) => db.projectOf(i) === p.id).length} issues`;
+    $('pdActivate').hidden = creating || p.id === active;
+    $('pdCreateFoot').hidden = !creating;
+    $('formErr').hidden = true;
     $('pName').value = p ? p.name : '';
     $('pCode').value = p ? p.code : '';
     $('pSite').value = p && p.origin ? p.origin : '';
-    $('formHint').textContent = p ? '' : 'It becomes the active project.';
-    $('formErr').hidden = true;
     setEnv(p ? p.environment : 'UAT');
-    $('projForm').hidden = false;
     updatePreview();
-    $('pName').focus();
+    $('pdHealth').innerHTML = creating ? '' : healthHtml(health(p, c), true);
+    $('pdRm').hidden = creating;
+    $('pdDanger').hidden = creating;
+    if (creating) {
+      $('pName').focus();
+      return;
+    }
+    const n = issues.filter((i) => db.projectOf(i) === p.id).length;
+    const del = $('pdDelete');
+    del.disabled = n > 0 || ps.length < 2;
+    $('pdDelWhy').textContent = ps.length < 2 ? 'The only project cannot be deleted.' : n ? `It has ${n} issue${n === 1 ? '' : 's'}. Delete them from the issues panel first.` : 'This cannot be undone.';
+    renderProjectRedmine(p, c);
   }
-  function closeForm() {
-    $('projForm').hidden = true;
-    editing = null;
-    if (location.hash === '#projects/new') history.replaceState(null, '', '#projects');
-  }
-  $('newProject').onclick = () => openForm(null);
-  $('cancelForm').onclick = closeForm;
 
-  $('projForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
+  // Details: create with the button, edit with autosave.
+  async function readDetails() {
     const name = $('pName').value.trim();
-    const err = (m) => {
-      $('formErr').textContent = m;
-      $('formErr').hidden = false;
-    };
-    if (!name) return err('Give the project a name.');
+    if (!name) throw new Error('Give the project a name.');
     let origin = '';
     const site = $('pSite').value.trim();
     if (site) {
       try {
         origin = new URL(/^https?:\/\//.test(site) ? site : 'https://' + site).origin;
       } catch {
-        return err('The site is not a valid web address.');
+        throw new Error('The site is not a valid web address, e.g. https://crm-uat.khda.gov.ae');
       }
     }
     const code = ($('pCode').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || codeFrom(name)).slice(0, 8);
-    const ps = await db.getProjects();
-    if (editing) Object.assign(ps.find((p) => p.id === editing), { name, code, environment: envValue(), origin });
-    else {
-      const p = { id: 'p_' + Math.random().toString(36).slice(2, 9), name, code, environment: envValue(), origin, createdAt: K.isoLocal() };
-      ps.push(p);
-      await db.setMeta('activeProject', p.id);
+    return { name, code, environment: envValue(), origin };
+  }
+  const showErr = (m) => {
+    $('formErr').textContent = m;
+    $('formErr').hidden = !m;
+  };
+  async function autosaveDetails() {
+    if (!cur) return;
+    let d;
+    try {
+      d = await readDetails();
+    } catch (e) {
+      return showErr(e.message);
     }
+    showErr('');
+    const ps = await db.getProjects();
+    const other = d.origin && ps.find((x) => x.id !== cur && x.origin === d.origin);
+    if (other) return showErr(`“${other.name}” already uses this site. Each site should belong to one project.`);
+    Object.assign(ps.find((x) => x.id === cur), d);
     await db.saveProjects(ps);
-    toast(editing ? 'Project saved' : `Project "${name}" created`);
-    closeForm();
-    renderProjects();
+    $('pSite').value = d.origin;
+    $('pCode').value = d.code;
+    $('pdTitle').textContent = d.name;
+    $('pdCrumb').textContent = d.name;
+    savedFlash('pdSaved');
+    const c = await getRm();
+    $('pdHealth').innerHTML = healthHtml(health(ps.find((x) => x.id === cur), c), true);
+    renderTop();
+  }
+  for (const id of ['pName', 'pSite', 'pCode']) {
+    $(id).addEventListener('change', autosaveDetails);
+    $(id).addEventListener('input', updatePreview);
+  }
+  $('pEnv').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-env]');
+    if (!b) return;
+    setEnv(b.dataset.env);
+    autosaveDetails();
+  });
+  $('pdForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (cur) return autosaveDetails();
+    let d;
+    try {
+      d = await readDetails();
+    } catch (ex) {
+      return showErr(ex.message);
+    }
+    const ps = await db.getProjects();
+    const other = d.origin && ps.find((x) => x.origin === d.origin);
+    if (other) return showErr(`“${other.name}” already uses this site. Each site should belong to one project.`);
+    const p = { id: 'p_' + Math.random().toString(36).slice(2, 9), ...d, createdAt: K.isoLocal() };
+    ps.push(p);
+    await db.saveProjects(ps);
+    await db.setMeta('activeProject', p.id);
+    toast(`Project “${p.name}” created`);
+    location.hash = '#projects/' + encodeURIComponent(p.id);
+  });
+  $('pdActivate').onclick = async () => {
+    await db.setMeta('activeProject', cur);
+    toast('This is now the active project');
+    $('pdActivate').hidden = true;
+  };
+  $('pdDelete').onclick = async () => {
+    const ps = await db.getProjects();
+    const p = ps.find((x) => x.id === cur);
+    if (!p || !confirm(`Delete the project “${p.name}”? This cannot be undone.`)) return;
+    await db.saveProjects(ps.filter((x) => x.id !== cur));
+    if ((await db.getMeta('activeProject')) === cur) await db.setMeta('activeProject', ps.find((x) => x.id !== cur).id);
+    toast('Project deleted');
+    location.hash = '#projects';
+  };
+  $('pdHealth').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fix]');
+    if (!b) return;
+    if (b.dataset.fix === 'site') {
+      $('pSite').focus();
+      $('pSite').scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } else $('pdRm').scrollIntoView({ block: 'start', behavior: 'smooth' });
   });
 
-  $('projList').addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-a]');
-    if (!b || b.disabled) return;
-    const id = b.closest('[data-id]').dataset.id;
+  async function setLink(projectId, link) {
     const ps = await db.getProjects();
-    const p = ps.find((x) => x.id === id);
-    if (b.dataset.a === 'edit') openForm(id);
-    else if (b.dataset.a === 'activate') {
-      await db.setMeta('activeProject', id);
-      toast(`${p.name} is now active`);
-      renderProjects();
-    } else if (b.dataset.a === 'delete') {
-      if (!confirm(`Delete the project "${p.name}"?`)) return;
-      await db.saveProjects(ps.filter((x) => x.id !== id));
-      if ((await db.getMeta('activeProject')) === id) await db.setMeta('activeProject', ps.find((x) => x.id !== id).id);
-      toast('Project deleted');
-      renderProjects();
+    const p = ps.find((x) => x.id === projectId);
+    if (!p) return;
+    p.redmine = link ? { ...(p.redmine || {}), ...link } : null;
+    await db.saveProjects(ps);
+    savedFlash('pdSaved');
+    const c = await getRm();
+    if (cur === projectId) $('pdHealth').innerHTML = healthHtml(health(p, c), true);
+    renderTop();
+  }
+
+  /** The project's Redmine card: project, tracker, assignee, severity values and other required fields. */
+  async function renderProjectRedmine(p, c) {
+    const body = $('pdRmBody');
+    if (!rmConnected(c)) {
+      body.innerHTML = `<div class="row"><div><b>Redmine is not connected</b><p class="muted">Connect it once; then link this project here.</p></div><a class="btn" href="#redmine">Connect Redmine</a></div>`;
+      return;
     }
-  });
+    const link = { ...(p.redmine || {}) };
+    const save = async (patch) => {
+      Object.assign(link, patch);
+      await setLink(p.id, patch);
+    };
+    body.innerHTML = `
+      <div class="fgrid">
+        <div class="fl">Redmine project</div><div class="fc"><div data-h="proj"></div></div>
+      </div>
+      <div id="pdRmDetails"></div>`;
+    vselect(body.querySelector('[data-h="proj"]'), {
+      options: [{ value: '', label: 'Not linked' }, ...(c.projects || []).map((rp) => ({ value: rp.id, label: rp.name, sub: rp.identifier }))],
+      value: link.projectId || '',
+      placeholder: 'Choose a Redmine project',
+      search: (c.projects || []).length > 7,
+      onChange: async (v) => {
+        const rp = (c.projects || []).find((x) => x.id === v);
+        // a different Redmine project has different trackers / fields / members: start fresh
+        for (const k of Object.keys(link)) delete link[k];
+        await setLink(p.id, null);
+        if (v) await save({ projectId: v, projectName: rp && rp.name });
+        drawDetails();
+      },
+    });
+
+    const drawDetails = async () => {
+      const box = $('pdRmDetails');
+      if (!link.projectId) return (box.innerHTML = `<p class="muted pad">Choose the Redmine project this project's bugs should be created in.</p>`);
+      box.innerHTML = `<p class="muted pad"><span class="spin"></span> Reading the project from Redmine…</p>`;
+      let setup;
+      try {
+        setup = await send('redmineProjectSetup', { projectId: link.projectId });
+      } catch (err) {
+        box.innerHTML = `<div class="err in">${esc(err.message)}</div>`;
+        return;
+      }
+      if (cur !== p.id) return;
+      // tracker (default: "Bug")
+      const T = setup.trackers;
+      const tId = link.trackerId && T.some((t) => t.id === link.trackerId) ? link.trackerId : (T.find((t) => /bug/i.test(t.name)) || T[0] || {}).id;
+      if (tId !== link.trackerId) await save({ trackerId: tId || null, trackerName: (T.find((t) => t.id === tId) || {}).name || null });
+      // severity field (default: a custom field named "Severity")
+      const F = setup.fields.filter((f) => f.values.length);
+      if (!link.severityField && !link.severityFieldChosen) {
+        const sf = F.find((f) => /severity|criticality|impact/i.test(f.name));
+        if (sf) await save({ severityField: { id: sf.id, name: sf.name }, severityMap: setup.severityDefaults[sf.id] });
+      }
+      const M = setup.members;
+      box.innerHTML = `
+        <div class="fgrid">
+          <div class="fl">Tracker</div><div class="fc"><div data-h="tracker"></div></div>
+          <div class="fl">Assign new bugs to<span class="opt">Optional</span></div><div class="fc"><div data-h="assign"></div>${M.length ? '' : '<small class="muted">Project members are not visible to your account.</small>'}</div>
+          <div class="fl">Severity field</div><div class="fc"><div data-h="sevf"></div>${F.length ? '' : '<small class="muted">No list fields found yet in Redmine.</small>'}</div>
+        </div>
+        <div data-h="sevmap"></div>
+        <div data-h="extra"></div>`;
+      vselect(box.querySelector('[data-h="tracker"]'), { options: T.map((t) => ({ value: t.id, label: t.name })), value: tId, onChange: (v) => save({ trackerId: v, trackerName: (T.find((t) => t.id === v) || {}).name }) });
+      vselect(box.querySelector('[data-h="assign"]'), {
+        options: [{ value: '', label: 'Nobody — let the team triage' }, ...M.map((m) => ({ value: m.id, label: m.name, sub: m.roles }))],
+        value: link.assigneeId || '',
+        search: M.length > 7,
+        onChange: (v) => save({ assigneeId: v || null, assigneeName: v ? (M.find((m) => m.id === v) || {}).name : null }),
+      });
+      vselect(box.querySelector('[data-h="sevf"]'), {
+        options: [{ value: '', label: "Don't send severity" }, ...F.map((f) => ({ value: f.id, label: f.name, sub: f.values.slice(0, 3).join(' · ') }))],
+        value: (link.severityField && link.severityField.id) || '',
+        onChange: async (v) => {
+          const f = F.find((x) => x.id === v);
+          await save(f ? { severityField: { id: f.id, name: f.name }, severityMap: setup.severityDefaults[f.id], severityFieldChosen: true } : { severityField: null, severityMap: null, severityFieldChosen: true });
+          drawSev();
+          drawExtra();
+        },
+      });
+
+      // Severity values: one compact row, a value per level.
+      const drawSev = () => {
+        const el = box.querySelector('[data-h="sevmap"]');
+        const f = link.severityField && F.find((x) => x.id === link.severityField.id);
+        if (!f) return (el.innerHTML = '');
+        el.innerHTML = `<div class="sub"><div class="subh"><b>${esc(f.name)} value for each severity</b><p class="muted">What each severity you pick in the editor becomes in Redmine.</p></div>
+          <div class="sevgrid">${SEV_LEVELS()
+            .map(({ k, l }) => `<div class="sevc"><span class="sevl"><span class="sd ${k}"></span>${l}</span><div data-sev="${k}"></div></div>`)
+            .join('')}</div></div>`;
+        for (const { k } of SEV_LEVELS())
+          vselect(el.querySelector(`[data-sev="${k}"]`), {
+            options: [{ value: '', label: 'Not set' }, ...f.values.map((v) => ({ value: v, label: v }))],
+            value: (link.severityMap || {})[k] || '',
+            placeholder: 'Not set',
+            onChange: (v) => save({ severityMap: { ...(link.severityMap || {}), [k]: v } }),
+          });
+      };
+
+      // Other custom fields (e.g. "Pmo module"): ask for each bug, one value for all, or don't send.
+      // First time: fields filled on almost every existing bug are most likely required → "Ask for each bug".
+      const drawExtra = async () => {
+        const el = box.querySelector('[data-h="extra"]');
+        const sevId = link.severityField && link.severityField.id;
+        const X = setup.fields.filter((f) => f.id !== sevId && !f.elsewhere);
+        const elsewhere = setup.fields.filter((f) => f.id !== sevId && f.elsewhere);
+        const all = [...X, ...elsewhere];
+        if (!all.length) return (el.innerHTML = '');
+        const extra = { ...(link.extraFields || {}) };
+        let changed = !link.extraFields;
+        for (const f of all) {
+          const was = extra[f.id];
+          if (!was) {
+            extra[f.id] = { name: f.name, mode: f.usedOn >= 0.9 ? 'ask' : 'off', value: '', values: f.values, multiple: f.multiple };
+            changed = true;
+          } else if (JSON.stringify(was.values || []) !== JSON.stringify(f.values) || was.name !== f.name) {
+            extra[f.id] = { ...was, name: f.name, values: f.values, multiple: f.multiple };
+            changed = true;
+          }
+        }
+        if (changed) await save({ extraFields: extra });
+        const rowFor = (f) =>
+          `<div class="fl">${esc(f.name)}${f.usedOn >= 0.9 ? '<span class="opt req">Likely required</span>' : ''}</div><div class="fc"><div data-x="${f.id}"></div><small class="muted">${
+            f.elsewhere ? 'Used in other Redmine projects' : f.usedOn ? `Filled on ${Math.round(f.usedOn * 100)}% of this project's recent bugs` : 'Not used on recent bugs'
+          }</small></div>`;
+        el.innerHTML = `<div class="sub"><div class="subh"><b>Other Redmine fields</b><p class="muted">Required fields (like a module) must be filled, or Redmine refuses the bug.</p></div>
+          ${X.length ? `<div class="fgrid">${X.map(rowFor).join('')}</div>` : '<p class="muted pad" style="padding-top:8px">No other fields are used in this Redmine project.</p>'}
+          ${elsewhere.length ? `<details class="more"><summary>${elsewhere.length} more field${elsewhere.length === 1 ? '' : 's'} from other projects</summary><div class="fgrid">${elsewhere.map(rowFor).join('')}</div></details>` : ''}</div>`;
+        for (const f of all)
+          vselect(el.querySelector(`[data-x="${f.id}"]`), {
+            options: [
+              { value: 'ask', label: 'Ask for each bug', sub: 'picker in the editor' },
+              { value: 'off', label: "Don't send" },
+              ...f.values.map((v) => ({ value: 'v:' + v, label: `Always “${v}”` })),
+            ],
+            value: extra[f.id].mode === 'fixed' ? 'v:' + extra[f.id].value : extra[f.id].mode,
+            search: f.values.length > 7,
+            onChange: async (v) => {
+              const now = { ...(link.extraFields || {}) };
+              now[f.id] = { ...now[f.id], ...(String(v).startsWith('v:') ? { mode: 'fixed', value: String(v).slice(2) } : { mode: v, value: '' }) };
+              await save({ extraFields: now });
+            },
+          });
+      };
+      drawSev();
+      await drawExtra();
+    };
+    drawDetails();
+  }
 
   // ---------- rounds ----------
   let roundsProject = null;
@@ -319,233 +600,105 @@
     };
   }
 
-  // ---------- Redmine ----------
+  // ---------- Redmine page ----------
   // Every Redmine status counts in exactly one of these buckets (no "ignore": the list always mirrors Redmine).
   const MEANINGS = [
-    { value: 'open', label: 'Open', sub: 'with the developer' },
+    { value: 'open', label: 'Open', sub: 'with developer' },
     { value: 'reopened', label: 'Reopened', sub: 'failed retest' },
-    { value: 'fixed', label: 'Fixed', sub: 'Retest tab' },
-    { value: 'partially-fixed', label: 'Partly fixed', sub: 'Retest tab' },
-    { value: 'unresolved', label: "Couldn't fix / rejected", sub: 'Retest tab — review' },
+    { value: 'fixed', label: 'Fixed', sub: 'retest' },
+    { value: 'partially-fixed', label: 'Partly fixed', sub: 'retest' },
+    { value: 'unresolved', label: "Couldn't fix", sub: 'review' },
     { value: 'closed', label: 'Closed', sub: 'done' },
   ];
-  const getRm = async () => (await db.getMeta('redmine')) || {};
-  let rmSavedTimer = 0;
   async function saveRm(patchObj) {
-    const cur = await getRm();
-    await db.setMeta('redmine', { ...cur, ...patchObj });
-    $('rmSaved').hidden = false;
-    clearTimeout(rmSavedTimer);
-    rmSavedTimer = setTimeout(() => ($('rmSaved').hidden = true), 1500);
+    const c = await getRm();
+    await db.setMeta('redmine', { ...c, ...patchObj });
+    savedFlash('rmSaved');
   }
-  const rowsHtml = (rows) => rows.map(([label, sub, id]) => `<div class="row map"><div><b>${label}</b>${sub ? `<p class="muted">${sub}</p>` : ''}</div><div class="vhost" id="${id}"></div></div>`).join('');
 
   async function renderRedmine() {
     const c = await getRm();
     $('rmUrl').value = c.url || '';
     $('rmKey').value = c.key || '';
     $('rmErr').hidden = true;
-    $('rmWho').textContent = c.user ? `Connected as ${c.user.name}${c.user.login ? ' (' + c.user.login + ')' : ''}` : 'Not connected';
+    const on = rmConnected(c);
+    $('rmWho').innerHTML = on ? `<span class="okdot"></span>Connected as <b>${esc(c.user ? c.user.name : '')}</b>${c.projects ? ` · ${c.projects.length} Redmine projects visible` : ''}` : 'Not connected';
     $('rmDisconnect').hidden = !c.key;
-    const ready = !!(c.url && c.key && c.statuses);
-    $('rmMore').hidden = !ready;
-    if (!ready) return;
+    $('rmMore').hidden = !on;
+    if (!on) return;
 
-    // projects: Redmine project, tracker, assignee and severity field — per project
+    // Projects: status only — linking happens on each project's page.
     const ps = await db.getProjects();
     $('rmProjects').innerHTML = ps
-      .map(
-        (p, n) => `<div class="rmproj" id="rmp${n}">
-          <div class="row map"><div><b>${esc(p.name)}</b><p class="muted">${esc(p.environment || '')}</p></div><div class="vpair"><div class="vh1"></div><div class="vh2"></div></div></div>
-          <div class="rmsub" hidden></div>
-        </div>`
-      )
+      .map((p) => {
+        const link = p.redmine && p.redmine.projectId ? p.redmine : null;
+        return `<a class="row link" href="#projects/${encodeURIComponent(p.id)}">
+          <div><b>${esc(p.name)}</b> <span class="tag">${esc(p.environment || '')}</span>
+            <p class="muted">${link ? `<span class="ddot on"></span>${esc(link.projectName || '#' + link.projectId)}${link.trackerName ? ' · ' + esc(link.trackerName) : ''}` : '<span class="ddot"></span>Not linked'}</p></div>
+          <span class="btn sm">${link ? 'Edit' : 'Link'}</span>
+        </a>`;
+      })
       .join('');
-    ps.forEach((p, n) => {
-      const box = $('rmp' + n);
-      const link = { ...(p.redmine || {}) };
-      const save = async (patchObj) => {
-        Object.assign(link, patchObj);
-        await setLink(p.id, patchObj);
-      };
-      const drawDetails = async (projectId) => {
-        const h2 = box.querySelector('.vh2');
-        const sub = box.querySelector('.rmsub');
-        sub.hidden = true;
-        if (!projectId) return (h2.innerHTML = '');
-        h2.innerHTML = '<span class="muted small">Loading…</span>';
-        let setup;
-        try {
-          setup = await send('redmineProjectSetup', { projectId });
-        } catch (err) {
-          return (h2.innerHTML = `<span class="errtxt">${esc(err.message)}</span>`);
-        }
-        // tracker (default: "Bug")
-        const T = setup.trackers;
-        const tId = link.trackerId && T.some((t) => t.id === link.trackerId) ? link.trackerId : (T.find((t) => /bug/i.test(t.name)) || T[0] || {}).id;
-        if (tId !== link.trackerId) await save({ trackerId: tId || null, trackerName: (T.find((t) => t.id === tId) || {}).name || null });
-        vselect(h2, { options: T.map((t) => ({ value: t.id, label: t.name })), value: tId, placeholder: 'Tracker', onChange: (v) => save({ trackerId: v, trackerName: (T.find((t) => t.id === v) || {}).name }) });
 
-        // severity field (default: a custom field named "Severity") + value mapping
-        const F = setup.fields.filter((f) => f.values.length);
-        let sevField = link.severityField && F.find((f) => f.id === link.severityField.id);
-        if (!link.severityField && !link.severityFieldChosen) {
-          sevField = F.find((f) => /severity|criticality|impact/i.test(f.name)) || null;
-          if (sevField) await save({ severityField: { id: sevField.id, name: sevField.name }, severityMap: setup.severityDefaults[sevField.id] });
-        }
-        const M = setup.members;
-        sub.innerHTML = `
-          <div class="row map sub"><div><b>Assign new issues to</b><p class="muted">${M.length ? 'Optional — leave on Nobody to let the team triage.' : 'Members are not visible to your account.'}</p></div><div class="vhost" data-h="assign"></div></div>
-          <div class="row map sub"><div><b>Severity field</b><p class="muted">${F.length ? 'Redmine custom field that holds the severity.' : 'No custom fields found on the issues of this project.'}</p></div><div class="vhost" data-h="sevf"></div></div>
-          <div class="sevrows"></div>
-          <div class="xrows"></div>`;
-        sub.hidden = false;
-        if (M.length)
-          vselect(sub.querySelector('[data-h="assign"]'), {
-            options: [{ value: '', label: 'Nobody' }, ...M.map((m) => ({ value: m.id, label: m.name, sub: m.roles }))],
-            value: link.assigneeId || '',
-            search: M.length > 7,
-            onChange: (v) => save({ assigneeId: v || null, assigneeName: v ? (M.find((m) => m.id === v) || {}).name : null }),
-          });
-        const drawSev = () => {
-          const rows = sub.querySelector('.sevrows');
-          const f = link.severityField && F.find((x) => x.id === link.severityField.id);
-          if (!f) return (rows.innerHTML = '');
-          rows.innerHTML = K.SEVERITIES.map(([k, l]) => `<div class="row map sub sev"><div><span class="muted">Severity</span> <b>${l}</b></div><div class="vhost" data-sev="${k}"></div></div>`).join('');
-          for (const [k] of K.SEVERITIES)
-            vselect(rows.querySelector(`[data-sev="${k}"]`), {
-              options: [{ value: '', label: 'Leave empty' }, ...f.values.map((v) => ({ value: v, label: v }))],
-              value: (link.severityMap || {})[k] || '',
-              onChange: (v) => save({ severityMap: { ...(link.severityMap || {}), [k]: v } }),
-            });
-        };
-        if (F.length)
-          vselect(sub.querySelector('[data-h="sevf"]'), {
-            options: [{ value: '', label: 'None' }, ...F.map((f) => ({ value: f.id, label: f.name, sub: f.values.slice(0, 4).join(' · ') }))],
-            value: (link.severityField && link.severityField.id) || '',
-            onChange: async (v) => {
-              const f = F.find((x) => x.id === v);
-              await save(f ? { severityField: { id: f.id, name: f.name }, severityMap: setup.severityDefaults[f.id], severityFieldChosen: true } : { severityField: null, severityMap: null, severityFieldChosen: true });
-              drawSev();
-              drawExtra();
-            },
-          });
-        drawSev();
-
-        // Other custom fields (e.g. "Pmo module"): ask for each bug, use one value for all, or don't send.
-        // First time: fields filled on almost every existing bug are most likely required → "Ask for each bug".
-        const drawExtra = async () => {
-          const rows = sub.querySelector('.xrows');
-          const sevId = link.severityField && link.severityField.id;
-          const X = setup.fields.filter((f) => f.id !== sevId);
-          if (!X.length) return (rows.innerHTML = '');
-          const extra = { ...(link.extraFields || {}) };
-          let changed = !link.extraFields;
-          for (const f of X) {
-            const cur = extra[f.id];
-            if (!cur) {
-              extra[f.id] = { name: f.name, mode: f.usedOn >= 0.9 ? 'ask' : 'off', value: '', values: f.values, multiple: f.multiple };
-              changed = true;
-            } else if (JSON.stringify(cur.values || []) !== JSON.stringify(f.values) || cur.name !== f.name) {
-              extra[f.id] = { ...cur, name: f.name, values: f.values, multiple: f.multiple };
-              changed = true;
-            }
-          }
-          if (changed) await save({ extraFields: extra });
-          rows.innerHTML =
-            `<div class="row map sub"><div><b>Other Redmine fields</b><p class="muted">Required fields (like a module) must be filled, or Redmine refuses the bug.</p></div><div></div></div>` +
-            X.map(
-              (f) => `<div class="row map sub sev"><div><b>${esc(f.name)}</b><p class="muted">${f.usedOn ? `Filled on ${Math.round(f.usedOn * 100)}% of recent bugs` : 'Not used on recent bugs'}${f.values.length ? ' · ' + esc(f.values.slice(0, 3).join(', ')) + (f.values.length > 3 ? '…' : '') : ''}</p></div><div class="vhost" data-x="${f.id}"></div></div>`
-            ).join('');
-          for (const f of X)
-            vselect(rows.querySelector(`[data-x="${f.id}"]`), {
-              options: [
-                { value: 'ask', label: 'Ask for each bug', sub: 'chosen in the issue editor' },
-                { value: 'off', label: "Don't send" },
-                ...f.values.map((v) => ({ value: 'v:' + v, label: v, sub: 'same for every bug' })),
-              ],
-              value: extra[f.id].mode === 'fixed' ? 'v:' + extra[f.id].value : extra[f.id].mode,
-              search: f.values.length > 7,
-              onChange: async (v) => {
-                const cur = { ...(link.extraFields || {}) };
-                cur[f.id] = { ...cur[f.id], ...(String(v).startsWith('v:') ? { mode: 'fixed', value: String(v).slice(2) } : { mode: v, value: '' }) };
-                await save({ extraFields: cur });
-              },
-            });
-        };
-        await drawExtra();
-      };
-      vselect(box.querySelector('.vh1'), {
-        options: [{ value: '', label: 'Not linked' }, ...(c.projects || []).map((rp) => ({ value: rp.id, label: rp.name, sub: rp.identifier }))],
-        value: link.projectId || '',
-        placeholder: 'Redmine project',
-        search: (c.projects || []).length > 7,
-        onChange: async (v) => {
-          const rp = (c.projects || []).find((x) => x.id === v);
-          // a different Redmine project has different trackers / fields / members: start fresh
-          for (const k of Object.keys(link)) delete link[k];
-          await setLink(p.id, null);
-          if (v) await save({ projectId: v, projectName: rp && rp.name });
-          drawDetails(v);
-        },
-      });
-      drawDetails(link.projectId);
-    });
-
-    // status out
+    // Close / Reopen statuses
     const statusOpts = (c.statuses || []).map((s) => ({ value: s.id, label: s.name, sub: s.isClosed ? 'closed' : '' }));
-    $('rmOut').innerHTML = rowsHtml([
-      ['Open', 'New issue reported', 'rmo-open'],
-      ['Reopened', 'Failed retest', 'rmo-reopened'],
-      ['Closed', 'Passed retest', 'rmo-closed'],
-    ]);
+    $('rmOut').innerHTML = [
+      ['open', 'New bugs'],
+      ['reopened', 'Reopen'],
+      ['closed', 'Close'],
+    ]
+      .map(([k, l]) => `<div class="fl">${l}</div><div class="fc"><div data-out="${k}"></div></div>`)
+      .join('');
     for (const k of ['open', 'reopened', 'closed'])
-      vselect($('rmo-' + k), {
+      vselect($('rmOut').querySelector(`[data-out="${k}"]`), {
         options: [{ value: '', label: "Don't change the status" }, ...statusOpts],
         value: (c.statusOut || {})[k] || '',
         onChange: async (v) => saveRm({ statusOut: { ...((await getRm()).statusOut || {}), [k]: v || null } }),
       });
 
-    // status in
-    $('rmIn').innerHTML = rowsHtml((c.statuses || []).map((s) => [esc(s.name), s.isClosed ? 'closed status in Redmine' : '', 'rmi-' + s.id]));
-    for (const st of c.statuses || [])
-      vselect($('rmi-' + st.id), {
+    // Status buckets: two columns, every Redmine status → one bucket
+    const sts = c.statuses || [];
+    const bucketOf = (st) => (c.statusIn || {})[st.id] || K.redmine.defaultCategory(st);
+    const counts = MEANINGS.map((m) => [m.label, sts.filter((s) => bucketOf(s) === m.value).length]).filter(([, n]) => n);
+    $('rmInSum').textContent = `${sts.length} Redmine statuses · ` + counts.map(([l, n]) => `${n} ${l}`).join(' · ');
+    $('rmIn').innerHTML = sts.map((s) => `<div class="sc"><span class="sn">${esc(s.name)}${s.isClosed ? '<span class="muted small"> · closed</span>' : ''}</span><div data-in="${s.id}"></div></div>`).join('');
+    for (const st of sts)
+      vselect($('rmIn').querySelector(`[data-in="${st.id}"]`), {
         options: MEANINGS,
-        value: (c.statusIn || {})[st.id] || K.redmine.defaultCategory(st),
-        onChange: async (v) => saveRm({ statusIn: { ...((await getRm()).statusIn || {}), [st.id]: v } }),
+        value: bucketOf(st),
+        onChange: async (v) => {
+          await saveRm({ statusIn: { ...((await getRm()).statusIn || {}), [st.id]: v } });
+          renderRedmine();
+        },
       });
 
-    // priority
+    // Severity → priority: one compact row
     const prioOpts = (c.priorities || []).map((p) => ({ value: p.id, label: p.name }));
+    const pname = (id) => ((c.priorities || []).find((p) => p.id === id) || {}).name;
+    $('rmPrioSum').textContent = prioOpts.length
+      ? SEV_LEVELS().map(({ k, l }) => `${l} → ${pname((c.priority || {})[k]) || 'default'}`).join(' · ')
+      : 'This Redmine does not share its priority list — bugs get its default priority.';
     $('rmPrio').innerHTML = prioOpts.length
-      ? rowsHtml(K.SEVERITIES.map(([k, l]) => [l, '', 'rmpr-' + k]))
-      : '<div class="row"><p class="muted">This Redmine does not share its priority list — issues get Redmine\'s default priority.</p></div>';
+      ? `<div class="sevgrid pad">${SEV_LEVELS().map(({ k, l }) => `<div class="sevc"><span class="sevl"><span class="sd ${k}"></span>${l}</span><div data-pr="${k}"></div></div>`).join('')}</div>`
+      : '';
     if (prioOpts.length)
-      for (const [k] of K.SEVERITIES)
-        vselect($('rmpr-' + k), {
+      for (const { k } of SEV_LEVELS())
+        vselect($('rmPrio').querySelector(`[data-pr="${k}"]`), {
           options: [{ value: '', label: 'Redmine default' }, ...prioOpts],
           value: (c.priority || {})[k] || '',
-          onChange: async (v) => saveRm({ priority: { ...((await getRm()).priority || {}), [k]: v || null } }),
+          onChange: async (v) => {
+            await saveRm({ priority: { ...((await getRm()).priority || {}), [k]: v || null } });
+            const cc = await getRm();
+            $('rmPrioSum').textContent = SEV_LEVELS().map(({ k: kk, l }) => `${l} → ${((cc.priorities || []).find((p) => p.id === (cc.priority || {})[kk]) || {}).name || 'default'}`).join(' · ');
+          },
         });
 
-    // switches
     for (const [id, key] of [
       ['rmSyncSave', 'syncOnSave'],
       ['rmSyncStatus', 'syncStatus'],
       ['rmAttach', 'attach'],
     ])
       $(id).setAttribute('aria-checked', String(c[key] !== false));
-  }
-
-  async function setLink(projectId, link) {
-    const ps = await db.getProjects();
-    const p = ps.find((x) => x.id === projectId);
-    if (!p) return;
-    p.redmine = link ? { ...(p.redmine || {}), ...link } : null;
-    await db.saveProjects(ps);
-    $('rmSaved').hidden = false;
-    clearTimeout(rmSavedTimer);
-    rmSavedTimer = setTimeout(() => ($('rmSaved').hidden = true), 1500);
   }
 
   $('rmShow').onclick = () => {
@@ -568,8 +721,8 @@
     $('rmErr').hidden = true;
     try {
       const r = await send('redmineTest', { url, key });
-      const cur = await getRm();
-      const first = !cur.statuses;
+      const c = await getRm();
+      const first = !c.statuses;
       await saveRm({
         url,
         key,
@@ -579,13 +732,14 @@
         statuses: r.meta.statuses,
         priorities: r.meta.priorities,
         // keep the tester's choices; fill in defaults only where nothing was chosen yet
-        statusOut: first ? r.defaults.statusOut : { ...r.defaults.statusOut, ...(cur.statusOut || {}) },
-        statusIn: first ? r.defaults.statusIn : { ...r.defaults.statusIn, ...Object.fromEntries(Object.entries(cur.statusIn || {}).filter(([, v]) => v)) },
-        priority: first ? r.defaults.priority : { ...r.defaults.priority, ...(cur.priority || {}) },
+        statusOut: first ? r.defaults.statusOut : { ...r.defaults.statusOut, ...(c.statusOut || {}) },
+        statusIn: first ? r.defaults.statusIn : { ...r.defaults.statusIn, ...Object.fromEntries(Object.entries(c.statusIn || {}).filter(([, v]) => v)) },
+        priority: first ? r.defaults.priority : { ...r.defaults.priority, ...(c.priority || {}) },
         testedAt: K.isoLocal(),
       });
       toast(`Connected as ${r.user.name} · ${r.meta.projects.length} project${r.meta.projects.length === 1 ? '' : 's'} visible`);
       renderRedmine();
+      renderTop();
     } catch (ex) {
       err(ex.message);
     } finally {
@@ -594,11 +748,12 @@
     }
   });
   $('rmDisconnect').onclick = async () => {
-    if (!confirm('Remove the Redmine address and API key from this browser? Links on existing issues are kept.')) return;
+    if (!confirm('Remove the Redmine API key from this browser? Links on existing issues are kept.')) return;
     const c = await getRm();
     await db.setMeta('redmine', { ...c, key: '', user: null, enabled: false });
     toast('Redmine disconnected');
     renderRedmine();
+    renderTop();
   };
   for (const [id, key] of [
     ['rmSyncSave', 'syncOnSave'],

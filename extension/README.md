@@ -132,9 +132,16 @@ the current project only.
 
 ### Settings page (☰ → ⚙)
 
-Opens in its own tab: **Projects** (create, edit, set active, delete), **Preferences** (your
-initials for issue IDs, blur personal data, outline the element — saved automatically) and
-**Backup** (download / restore).
+Opens in its own tab. Everything saves automatically.
+
+- **Projects** — one card per project showing its site, where its bugs go in Redmine, and anything
+  that needs attention (no site, not linked, missing Severity values). Click a project to edit
+  **everything about it on one page**: name, environment, site, ID prefix, and its Redmine project,
+  tracker, assignee, Severity value per level and other required fields (e.g. *Pmo module*).
+- **Redmine** — connection (address + API key), the sync switches, and an **Advanced** area
+  (folded) for the Close/Reopen statuses, how each Redmine status counts here, and Severity →
+  priority.
+- **Testing rounds**, **Preferences** (initials, blurring, outline) and **Backup**.
 
 ## Keeping your issues safe
 

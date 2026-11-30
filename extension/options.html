@@ -12,20 +12,149 @@
     <div class="wrap">
       <img src="icons/icon-32.png" width="22" height="22" alt="">
       <b>KHDA Visual QA</b><span class="slash">/</span><span class="muted">Settings</span>
+      <span class="sp"></span>
+      <a class="conn" id="topConn" href="#redmine" hidden></a>
     </div>
   </header>
 
   <div class="wrap layout">
     <nav class="side" aria-label="Settings sections">
-      <a href="#rounds" data-nav="rounds">Rounds</a>
-      <a href="#projects" data-nav="projects">Projects</a>
+      <a href="#projects" data-nav="projects">Projects <span class="ndot" id="navWarn" hidden></span></a>
       <a href="#redmine" data-nav="redmine">Redmine</a>
+      <a href="#rounds" data-nav="rounds">Testing rounds</a>
       <a href="#preferences" data-nav="preferences">Preferences</a>
       <a href="#backup" data-nav="backup">Backup</a>
     </nav>
 
     <main>
-      <!-- Rounds -->
+      <!-- ============ Projects: list ============ -->
+      <section id="s-projects" hidden>
+        <div class="shead">
+          <div>
+            <h1>Projects</h1>
+            <p class="muted">Each project has its own issues, Redmine project and exports. Bugs go to the project whose site you are testing.</p>
+          </div>
+          <a class="btn primary" href="#projects/new">New project</a>
+        </div>
+        <div class="plist" id="projList"></div>
+      </section>
+
+      <!-- ============ Projects: one project ============ -->
+      <section id="s-project" hidden>
+        <div class="crumbs"><a href="#projects">Projects</a><span class="slash">/</span><span id="pdCrumb"></span></div>
+        <div class="shead">
+          <div>
+            <h1 id="pdTitle"></h1>
+            <p class="muted" id="pdSub"></p>
+          </div>
+          <div class="hact">
+            <span class="saved" id="pdSaved" hidden>Saved</span>
+            <button class="btn" id="pdActivate" hidden>Make active</button>
+          </div>
+        </div>
+
+        <div class="health" id="pdHealth"></div>
+
+        <form class="card" id="pdForm" autocomplete="off" novalidate>
+          <div class="chead"><h2>Details</h2></div>
+          <div class="fgrid">
+            <label class="fl" for="pName">Name</label>
+            <div class="fc"><input class="inp" id="pName" placeholder="e.g. KHDA CRM"></div>
+
+            <div class="fl">Environment</div>
+            <div class="fc"><div class="seg" id="pEnv" role="radiogroup" aria-label="Environment"></div></div>
+
+            <label class="fl" for="pSite">Site<span class="opt">Recommended</span></label>
+            <div class="fc"><input class="inp" id="pSite" placeholder="https://crm-uat.khda.gov.ae" spellcheck="false">
+              <small class="muted">Bugs reported on this site go to this project, and the toolbar switches to it here.</small></div>
+
+            <label class="fl" for="pCode">ID prefix<span class="opt">Optional</span></label>
+            <div class="fc"><input class="inp code" id="pCode" placeholder="Auto" maxlength="8">
+              <small class="muted">Issue IDs look like <code id="idPreview">CRM-NM-001</code></small></div>
+          </div>
+          <div class="err in" id="formErr" hidden></div>
+          <div class="cfoot" id="pdCreateFoot" hidden>
+            <span class="muted">You can link it to Redmine next.</span><span class="sp"></span>
+            <a class="btn" href="#projects">Cancel</a>
+            <button type="submit" class="btn primary">Create project</button>
+          </div>
+        </form>
+
+        <div class="card" id="pdRm" hidden>
+          <div class="chead"><h2>Redmine</h2><p class="muted">Where this project's bugs are created, and what is filled in for each one.</p></div>
+          <div id="pdRmBody"></div>
+        </div>
+
+        <div class="card danger-zone" id="pdDanger" hidden>
+          <div class="row">
+            <div><b>Delete project</b><p class="muted" id="pdDelWhy"></p></div>
+            <button class="btn danger" id="pdDelete">Delete</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ Redmine ============ -->
+      <section id="s-redmine" hidden>
+        <div class="shead">
+          <div>
+            <h1>Redmine</h1>
+            <p class="muted">Bugs are created in Redmine when you save them, and statuses stay in sync. Your API key stays in this browser — it is never exported or put in backups.</p>
+          </div>
+          <span class="saved" id="rmSaved" hidden>Saved</span>
+        </div>
+
+        <form class="card" id="rmConn" autocomplete="off">
+          <div class="chead"><h2>Connection</h2><p class="muted" id="rmWho">Not connected</p></div>
+          <div class="fgrid">
+            <label class="fl" for="rmUrl">Redmine address</label>
+            <div class="fc"><input class="inp" id="rmUrl" placeholder="https://tracker.example.com" spellcheck="false">
+              <small class="muted">The Redmine home page, not a project page.</small></div>
+            <label class="fl" for="rmKey">API key</label>
+            <div class="fc"><div class="keyrow"><input class="inp mono" id="rmKey" type="password" placeholder="Paste your key" spellcheck="false" autocomplete="new-password"><button type="button" class="btn ghost" id="rmShow">Show</button></div>
+              <small class="muted">In Redmine: <b>My account</b> → <b>API access key</b> → <b>Show</b>.</small></div>
+          </div>
+          <div class="err in" id="rmErr" hidden></div>
+          <div class="cfoot">
+            <span class="sp"></span>
+            <button type="button" class="btn ghost danger" id="rmDisconnect" hidden>Disconnect</button>
+            <button type="submit" class="btn primary" id="rmTest">Test &amp; save</button>
+          </div>
+        </form>
+
+        <div id="rmMore" hidden>
+          <div class="card">
+            <div class="chead"><h2>Projects</h2><p class="muted">Each project is linked on its own page.</p></div>
+            <div id="rmProjects"></div>
+          </div>
+
+          <div class="card">
+            <div class="chead"><h2>Keep Redmine in sync</h2></div>
+            <div class="row"><div><b>Create the Redmine bug when I save</b><p class="muted">Editing a bug later also updates its Redmine description.</p></div><button class="switch" id="rmSyncSave" role="switch" aria-checked="true" aria-label="Create the Redmine bug when I save"><span></span></button></div>
+            <div class="row"><div><b>Change the Redmine status when I change it here</b><p class="muted">Close, Reopen and the status menu update Redmine first.</p></div><button class="switch" id="rmSyncStatus" role="switch" aria-checked="true" aria-label="Change the Redmine status"><span></span></button></div>
+            <div class="row"><div><b>Attach screenshots</b><p class="muted">The element crop and the annotated screen.</p></div><button class="switch" id="rmAttach" role="switch" aria-checked="true" aria-label="Attach screenshots"><span></span></button></div>
+          </div>
+
+          <h3 class="adv-title">Advanced</h3>
+          <p class="muted adv-sub">Pre-filled from your Redmine's status and priority names. Change only if something looks wrong.</p>
+
+          <details class="card fold">
+            <summary><div><b>Close and Reopen buttons</b><p class="muted">Which Redmine status the Retest buttons set.</p></div><span class="chev"></span></summary>
+            <div class="fgrid" id="rmOut"></div>
+          </details>
+
+          <details class="card fold">
+            <summary><div><b>How Redmine statuses count here</b><p class="muted" id="rmInSum"></p></div><span class="chev"></span></summary>
+            <div class="sgrid" id="rmIn"></div>
+          </details>
+
+          <details class="card fold">
+            <summary><div><b>Severity → Redmine priority</b><p class="muted" id="rmPrioSum"></p></div><span class="chev"></span></summary>
+            <div id="rmPrio"></div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ============ Rounds ============ -->
       <section id="s-rounds" hidden>
         <div class="shead">
           <div>
@@ -39,114 +168,31 @@
         <div class="card" id="roundTable"></div>
       </section>
 
-      <!-- Projects -->
-      <section id="s-projects" hidden>
-        <div class="shead">
-          <div>
-            <h1>Projects</h1>
-            <p class="muted">Each project keeps its own issues and exports. The toolbar switches to a project automatically on its site.</p>
-          </div>
-          <button class="btn primary" id="newProject">New project</button>
-        </div>
-
-        <form class="card form" id="projForm" hidden autocomplete="off">
-          <div class="card-body">
-            <h2 id="formTitle">New project</h2>
-            <label class="fld"><span>Name</span><input class="inp" id="pName" placeholder="e.g. KHDA CRM" required></label>
-            <div class="fld"><span>Environment</span><div class="seg" id="pEnv" role="radiogroup"></div></div>
-            <div class="g2">
-              <label class="fld"><span>ID prefix <em>Optional</em></span><input class="inp" id="pCode" placeholder="Auto from the name" maxlength="8"><small class="muted">Issue IDs look like <code id="idPreview">CRM-NM-001</code></small></label>
-              <label class="fld"><span>Site <em>Optional</em></span><input class="inp" id="pSite" placeholder="https://crm.khda.gov.ae"><small class="muted">The toolbar switches to this project here.</small></label>
-            </div>
-            <div class="err" id="formErr" hidden></div>
-          </div>
-          <div class="card-foot">
-            <span class="muted" id="formHint"></span>
-            <span class="sp"></span>
-            <button type="button" class="btn" id="cancelForm">Cancel</button>
-            <button type="submit" class="btn primary" id="saveForm">Create project</button>
-          </div>
-        </form>
-
-        <div class="card list" id="projList"></div>
-      </section>
-
-      <!-- Redmine -->
-      <section id="s-redmine" hidden>
-        <div class="shead">
-          <div>
-            <h1>Redmine</h1>
-            <p class="muted">Create Redmine issues when you report, update them when you close or reopen, and pull the developers' status back. Your API key stays in this browser — it is never exported or put in backups.</p>
-          </div>
-          <span class="saved" id="rmSaved" hidden>Saved</span>
-        </div>
-
-        <form class="card" id="rmConn" autocomplete="off">
-          <div class="card-body">
-            <h2>Connection</h2>
-            <label class="fld"><span>Redmine address</span><input class="inp" id="rmUrl" placeholder="https://redmine.example.com" spellcheck="false"><small class="muted">The Redmine home page address (not a project page).</small></label>
-            <label class="fld"><span>API key</span>
-              <div class="keyrow"><input class="inp mono" id="rmKey" type="password" placeholder="Paste your key" spellcheck="false" autocomplete="new-password"><button type="button" class="btn sm ghost" id="rmShow">Show</button></div>
-              <small class="muted">In Redmine: My account → API access key → Show. "Enable REST web service" must be on (Administration → Settings → API).</small></label>
-            <div class="err" id="rmErr" hidden></div>
-          </div>
-          <div class="card-foot">
-            <span class="muted" id="rmWho"></span><span class="sp"></span>
-            <button type="button" class="btn ghost danger" id="rmDisconnect" hidden>Disconnect</button>
-            <button type="submit" class="btn primary" id="rmTest">Test & save</button>
-          </div>
-        </form>
-
-        <div id="rmMore" hidden>
-          <div class="card">
-            <div class="card-body tight"><h2>Projects</h2><p class="muted">Which Redmine project and tracker each project's issues go to.</p></div>
-            <div id="rmProjects"></div>
-          </div>
-          <div class="card">
-            <div class="card-body tight"><h2>Close and Reopen buttons</h2><p class="muted">The Redmine status the Retest buttons set. Your reopen note is added as a Redmine comment. In the issue list you can also pick any Redmine status directly.</p></div>
-            <div id="rmOut"></div>
-          </div>
-          <div class="card">
-            <div class="card-body tight"><h2>How each Redmine status counts here</h2><p class="muted">The issue list always shows the real Redmine status. This decides which tab and filter it falls under and how it counts in round stats. Statuses refresh from Redmine when you open the issues panel.</p></div>
-            <div id="rmIn"></div>
-          </div>
-          <div class="card">
-            <div class="card-body tight"><h2>Severity → priority</h2></div>
-            <div id="rmPrio"></div>
-          </div>
-          <div class="card">
-            <div class="row"><div><b>Create a Redmine issue when I save</b><p class="muted">Editing an issue later also updates its Redmine description.</p></div><button class="switch" id="rmSyncSave" role="switch" aria-checked="true"><span></span></button></div>
-            <div class="row"><div><b>Update Redmine when I close or reopen</b><p class="muted">Sets the mapped status and adds a comment.</p></div><button class="switch" id="rmSyncStatus" role="switch" aria-checked="true"><span></span></button></div>
-            <div class="row"><div><b>Attach screenshots</b><p class="muted">The element crop and the annotated screen.</p></div><button class="switch" id="rmAttach" role="switch" aria-checked="true"><span></span></button></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Preferences -->
+      <!-- ============ Preferences ============ -->
       <section id="s-preferences" hidden>
         <div class="shead"><div><h1>Preferences</h1><p class="muted">Saved automatically.</p></div><span class="saved" id="savedTag" hidden>Saved</span></div>
         <div class="card">
           <div class="row">
             <div><b>Your initials</b><p class="muted">Used in issue IDs so several testers never clash, e.g. <code>CRM-NM-001</code>.</p></div>
-            <input class="inp short" id="sRep" maxlength="6" autocomplete="off">
+            <input class="inp short" id="sRep" maxlength="6" autocomplete="off" aria-label="Your initials">
           </div>
           <div class="row">
             <div><b>Blur personal data</b><p class="muted">Emails, phone numbers, Emirates IDs and filled inputs are blurred on screenshots.</p></div>
-            <button class="switch" id="sRedact" role="switch" aria-checked="true"><span></span></button>
+            <button class="switch" id="sRedact" role="switch" aria-checked="true" aria-label="Blur personal data"><span></span></button>
           </div>
           <div class="row">
             <div><b>Outline the selected element</b><p class="muted">Draws a dashed blue box around it on the screenshot.</p></div>
-            <button class="switch" id="sOutline" role="switch" aria-checked="true"><span></span></button>
+            <button class="switch" id="sOutline" role="switch" aria-checked="true" aria-label="Outline the selected element"><span></span></button>
           </div>
         </div>
       </section>
 
-      <!-- Backup -->
+      <!-- ============ Backup ============ -->
       <section id="s-backup" hidden>
         <div class="shead"><div><h1>Backup</h1><p class="muted">Issues live only in this browser. Back them up before removing the extension or moving to a new computer.</p></div></div>
         <div class="card">
           <div class="row">
-            <div><b>Download backup</b><p class="muted">All projects, issues and screenshots in one file.</p></div>
+            <div><b>Download backup</b><p class="muted">All projects, issues and screenshots in one file. Your Redmine key is not included.</p></div>
             <button class="btn" id="doBackup">Download</button>
           </div>
           <div class="row">
@@ -158,7 +204,7 @@
     </main>
   </div>
 
-  <div class="toast" id="toast" hidden></div>
+  <div class="toast" id="toast" role="status" hidden></div>
 
   <script src="lib/util.js"></script>
   <script src="lib/db.js"></script>

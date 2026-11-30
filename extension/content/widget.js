@@ -1729,7 +1729,7 @@
           return count();
         }
         if (a === 'settings') {
-          send('openSettings', { section: 'redmine' }).catch(() => {});
+          send('openSettings', { section: 'projects/' + encodeURIComponent(state.activeProject) }).catch(() => {});
           return done(null);
         }
         if (a === 'ok') return done(boxes().filter((x) => x.checked).map((x) => x.dataset.pid));
@@ -1941,12 +1941,13 @@
           { value: 'pull', label: 'Get updates from Redmine' },
           { value: 'push', label: unsent ? `Send to Redmine… (${unsent} not sent)` : 'All issues are in Redmine', sub: '' },
           { sep: true },
-          { value: 'settings', label: 'Redmine settings' },
+          { value: 'settings', label: 'Redmine settings for this project' },
         ]
-      : [{ heading: 'This project is not linked to Redmine' }, { value: 'settings', label: 'Link it in Redmine settings' }];
+      : [{ heading: 'This project is not linked to Redmine' }, { value: 'settings', label: 'Link it in Settings' }];
     openMenu(anchor, items, async (pick) => {
       try {
-        if (pick.value === 'settings') return send('openSettings', { section: 'redmine' });
+        // Linking lives on the project's own Settings page; the connection itself on the Redmine page.
+        if (pick.value === 'settings') return send('openSettings', { section: rmState.configured ? 'projects/' + encodeURIComponent(state.activeProject) : 'redmine' });
         if (pick.value === 'push') {
           if (!unsent) return;
           const plan = await send('redminePushPlan', { projectId: state.activeProject });
