@@ -119,8 +119,15 @@
     // so also learn field names and values from recent bugs in every project this account can see.
     const global = new Map();
     try {
-      const d = await R.call(cfg, 'GET', '/issues.json', { query: { status_id: '*', limit: 100, sort: 'id:desc' } });
-      for (const i of (d && d.issues) || [])
+      // up to 300 recent bugs, so rarely used values (e.g. "Critical") are still found
+      const all = [];
+      for (let offset = 0; offset < 300; offset += 100) {
+        const d = await R.call(cfg, 'GET', '/issues.json', { query: { status_id: '*', limit: 100, offset, sort: 'id:desc' } });
+        const list = (d && d.issues) || [];
+        all.push(...list);
+        if (list.length < 100) break;
+      }
+      for (const i of all)
         for (const c of i.custom_fields || []) {
           if (!global.has(c.id)) global.set(c.id, { id: c.id, name: c.name, counts: new Map(), multiple: false });
           const g = global.get(c.id);

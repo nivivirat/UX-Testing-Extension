@@ -245,6 +245,21 @@ async function rmRequireFields(issue, link, names) {
   return { known, auto, unknown: names.filter((n) => !known.includes(n) && !auto.includes(n)) };
 }
 
+/**
+ * Redmine severity value for a bug. If the exact level has no value (e.g. no "Critical" seen yet),
+ * use the closest level that has one, so the bug is never sent with a blank required Severity.
+ */
+function rmSeverityValue(link, severity) {
+  if (!link.severityField || !link.severityMap) return '';
+  const order = {
+    critical: ['critical', 'high', 'medium', 'low'],
+    high: ['high', 'critical', 'medium', 'low'],
+    medium: ['medium', 'high', 'low', 'critical'],
+    low: ['low', 'medium', 'high', 'critical'],
+  }[severity || 'medium'] || ['medium', 'high', 'low', 'critical'];
+  return order.map((k) => link.severityMap[k]).find(Boolean) || '';
+}
+
 /** Create the Redmine issue (with screenshots) or update its subject/description. Mutates issue.redmine. */
 async function rmPush(issue, retried = false) {
   const cfg = await rmConfig();
@@ -279,7 +294,7 @@ async function rmPush(issue, retried = false) {
   const pr = cfg.priority && cfg.priority[issue.severity || 'medium'];
   if (pr) payload.priority_id = pr;
   // Project-specific: severity custom field (e.g. "Severity" = Major) and default assignee.
-  const sevVal = link.severityField && link.severityMap && link.severityMap[issue.severity || 'medium'];
+  const sevVal = rmSeverityValue(link, issue.severity);
   const cf = [];
   if (link.severityField && link.severityField.id && sevVal) cf.push({ id: link.severityField.id, value: sevVal });
   cf.push(...extra.filter((f) => !cf.some((x) => x.id === f.id)));
@@ -299,7 +314,9 @@ async function rmPush(issue, retried = false) {
     throw new Error(
       known.length
         ? `Redmine needs ${known.map((n) => `“${n}”`).join(' and ')} for this project. Open the bug, choose it and save again.`
-        : `Redmine needs ${(unknown.length ? unknown : names).map((n) => `“${n}”`).join(' and ')}, which isn't set up here yet — open Settings → Redmine and set it for this project.`
+        : !unknown.length && auto.length
+          ? `Redmine needs “${auto[0]}”, but no ${auto[0]} value is chosen for “${K.severityLabel(issue.severity || 'medium')}” bugs — pick one in Settings → Redmine → this project.`
+          : `Redmine needs ${(unknown.length ? unknown : names).map((n) => `“${n}”`).join(' and ')}, which isn't set up here yet — open Settings → Redmine and set it for this project.`
     );
   }
   const st = created.status || {};
