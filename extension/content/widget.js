@@ -1337,6 +1337,7 @@
       const images = { annotated: out.annotated.toDataURL('image/webp', 0.9), element: out.element ? out.element.toDataURL('image/png') : null };
       const res = await send('saveIssue', { issue: i, raw: E.isNew ? E.raw : null, images });
       const id = typeof res === 'string' ? res : res.id; // older background answered with the id only
+      viewCache.delete(id);
       const rm = (res && res.redmine) || null;
       const wasNew = E.isNew;
       closeEditor();
@@ -1403,7 +1404,7 @@
     try {
       const pb = $('list').querySelector('.pb');
       if (pb) ui.scroll = pb.scrollTop;
-      sessionStorage.setItem(UI_KEY, JSON.stringify({ view: ui.view, filter: ui.filter, q: ui.q, scroll: ui.scroll, detail: ui.detail, open: !$('list').hidden }));
+      sessionStorage.setItem(UI_KEY, JSON.stringify({ view: ui.view, filter: ui.filter, q: ui.q, scroll: ui.scroll, detail: ui.detail, dmode: ui.dmode, from: ui.from, open: !$('list').hidden }));
     } catch {
       /* storage blocked */
     }
@@ -1464,7 +1465,7 @@
   function issueRow(i) {
     return `<div class="irow" data-id="${esc(i.id)}">
       <span class="sdot sd-${esc(i.severity)}" title="${esc(K.severityLabel(i.severity))} severity"></span>
-      <button class="it" ${i.resolution ? `data-detail="${esc(i.id)}" title="Review the developer's fix"` : `data-edit="${esc(i.id)}" title="Open — ${esc(i.title)}"`}>${esc(i.title)}</button>
+      <button class="it" data-view-issue="${esc(i.id)}" title="Open the issue details">${esc(i.title)}</button>
       ${rmBadge(i)}
       ${goLink(i)}
       ${statusPill(i)}
@@ -1509,7 +1510,7 @@
     return `<div class="rcard" data-id="${esc(i.id)}">
       <div class="rt">
         <span class="sdot sd-${esc(i.severity)}" title="${esc(K.severityLabel(i.severity))} severity"></span>
-        <button class="it" data-detail="${esc(i.id)}" title="Review the fix">${esc(i.title)}</button>
+        <button class="it" data-view-issue="${esc(i.id)}" title="Open the issue details">${esc(i.title)}</button>
         ${goLink(i)}
       </div>
       <button class="dnote" data-detail="${esc(i.id)}"><b>${esc(stLabel(i))}</b>${sum ? ` — ${sum}` : ''}${i.reopenCount ? ` <span class="muted">· reopened ${i.reopenCount}×</span>` : ''}<span class="more">Review ›</span></button>
@@ -1566,7 +1567,7 @@
         <span class="muted">Retest</span>
         <span class="sp"></span>
         ${i.redmine && i.redmine.id ? `<a class="btn sm ghost" href="${esc(i.redmine.url)}" target="_blank" rel="noopener">Redmine #${esc(i.redmine.id)}</a>` : ''}
-        <button class="btn sm ghost" data-edit="${esc(i.id)}">Open issue</button>
+        <button class="btn sm ghost" data-edit="${esc(i.id)}">${ICON.edit} Edit</button>
       </div>
       <div class="pb dbody">
         <div class="dtitle">${esc(i.title)}</div>
@@ -1579,6 +1580,90 @@
         <button class="btn" data-set="reopened" data-id="${esc(i.id)}">${ICON.undo} Reopen</button>
         <button class="btn primary grow" data-set="closed" data-id="${esc(i.id)}">${ICON.check} Close${checkable.length ? ` · ${done}/${checkable.length} checked` : ''}</button>
       </div>`;
+  }
+
+  // ---------- issue details (title click) ----------
+  // Read-only view of one issue: screenshot, description, where it is, Redmine, developer result, history.
+  // Edit / Review fix / Close / Reopen are buttons from here. Full data is fetched once and cached.
+  const viewCache = new Map();
+  let viewLoading = null;
+  function loadIssueView(id) {
+    if (viewCache.has(id) || viewLoading === id) return;
+    viewLoading = id;
+    send('issueView', { id })
+      .then((v) => viewCache.set(id, v))
+      .catch((err) => viewCache.set(id, { error: err.message }))
+      .finally(() => {
+        viewLoading = null;
+        if (ui.detail === id && ui.dmode === 'issue') renderList();
+      });
+  }
+  const fmtDate = (iso) => {
+    const d = new Date(iso);
+    return isNaN(d) ? String(iso || '').slice(0, 10) : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+  function issueDetail(i) {
+    const v = viewCache.get(i.id);
+    if (!v) loadIssueView(i.id);
+    const scope = (SCOPE_UI.find(([k]) => k === (v ? v.scope : i.scope)) || [])[1] || '';
+    const link = issueLink(i);
+    const fieldNames = Object.fromEntries(Object.entries((link && link.extraFields) || {}).map(([k, f]) => [k, f.name]));
+    const rmFields = v && v.redmineFields ? Object.entries(v.redmineFields).filter(([, x]) => x && (!Array.isArray(x) || x.length)) : [];
+    const retest = K.RETEST.includes(i.status);
+    const devSum = i.resolution ? devSummary(i) : '';
+    const sec = (title, body) => (body ? `<div class="dsec"><div class="dst">${title}</div>${body}</div>` : '');
+    const body = !v
+      ? '<div class="dload"><span class="spin"></span> Loading…</div>'
+      : v.error
+        ? `<div class="errs">${esc(v.error)}</div>`
+        : [
+            v.shot ? `<button class="dshot" data-act="shot" title="Open the screenshot full size"><img src="${v.shot}" alt="Screenshot of ${esc(i.title)}"></button>` : '',
+            sec('Description', `<div class="ddesc">${esc(v.description || '—')}</div>`),
+            v.flagged.length ? sec('Flagged values', `<div class="dflag">${v.flagged.map((f) => `<code>${esc(f.property)}: ${esc(f.current)}</code>`).join('')}</div>`) : '',
+            i.resolution
+              ? sec(
+                  'From the developer',
+                  `<button class="dnote" data-detail="${esc(i.id)}"><b>${esc(stLabel(i))}</b>${devSum ? ` — ${devSum}` : ''}<span class="more">Review fix ›</span></button>`
+                )
+              : '',
+            v.history.length ? sec(`Reopened ${v.history.length}×`, v.history.map((h) => `<div class="dhist"><span class="muted">${esc(fmtDate(h.at))}</span> ${esc(h.note || 'No note')}</div>`).join('')) : '',
+            sec(
+              'Details',
+              `<dl class="dkv">
+                <dt>Page</dt><dd>${i.url ? `<a href="${esc(pageUrl(i))}" class="dlink" title="Go to the page">${esc(pageKey(i))} ${ICON.go}</a>` : '—'}</dd>
+                <dt>Fix scope</dt><dd>${esc(scope)}${v.appliesTo ? ` <span class="muted">· ${esc(v.appliesTo)}</span>` : ''}</dd>
+                ${v.element ? `<dt>Element</dt><dd><code>${esc(v.element.tag)}</code>${v.element.component ? ` <span class="muted">${esc(v.element.component)}</span>` : ''}</dd>` : ''}
+                ${v.element && v.element.source ? `<dt>Source</dt><dd><code>${esc(v.element.source)}</code></dd>` : ''}
+                ${v.viewport ? `<dt>Screen</dt><dd>${v.viewport.width} × ${v.viewport.height}</dd>` : ''}
+                ${i.redmine && i.redmine.id ? `<dt>Redmine</dt><dd><a href="${esc(i.redmine.url)}" target="_blank" rel="noopener" class="dlink">#${esc(i.redmine.id)}${i.redmine.statusName ? ` · ${esc(i.redmine.statusName)}` : ''}</a></dd>` : i.redmine && i.redmine.error ? `<dt>Redmine</dt><dd class="errtxt">${esc(i.redmine.error)}</dd>` : ''}
+                ${rmFields.map(([k, x]) => `<dt>${esc(fieldNames[k] || 'Field ' + k)}</dt><dd>${esc(Array.isArray(x) ? x.join(', ') : x)}</dd>`).join('')}
+                ${v.figma ? `<dt>Figma</dt><dd><a href="${esc(v.figma)}" target="_blank" rel="noopener" class="dlink">Open design ${ICON.go}</a></dd>` : ''}
+                <dt>Reported</dt><dd>${esc(fmtDate(i.createdAt))}</dd>
+              </dl>`
+            ),
+          ].join('');
+    return `
+      <div class="dhead">
+        <button class="ibtn" data-act="back" title="Back to the list">${ICON.back}</button>
+        <span class="did">${esc(i.id)}</span>
+        <span class="sp"></span>
+        <button class="btn sm ghost" data-edit="${esc(i.id)}">${ICON.edit} Edit</button>
+      </div>
+      <div class="pb dbody">
+        <div class="dtitle">${esc(i.title)}</div>
+        <div class="dmeta">
+          ${statusPill(i)}
+          <span class="dsev"><span class="sdot sd-${esc(i.severity)}"></span>${esc(K.severityLabel(i.severity))}</span>
+        </div>
+        ${body}
+      </div>
+      ${
+        retest
+          ? `<div class="pf"><button class="btn" data-set="reopened" data-id="${esc(i.id)}">${ICON.undo} Reopen</button><button class="btn primary grow" data-set="closed" data-id="${esc(i.id)}">${ICON.check} Close</button></div>`
+          : i.url
+            ? `<div class="pf"><a class="btn grow" href="${esc(pageUrl(i))}">${ICON.go} Go to the page</a></div>`
+            : ''
+      }`;
   }
 
   /** Current testing round in one line; opens the Rounds page. */
@@ -1638,7 +1723,7 @@
         <button class="ibtn" data-act="settings" title="Settings & projects">⚙</button>
         <button class="ibtn" data-act="closeList" title="Close">${IC.close}</button>
       </div>
-      ${detailIssue ? retestDetail(detailIssue) : `${roundStrip()}<div class="lhead">
+      ${detailIssue ? (ui.dmode === 'issue' ? issueDetail(detailIssue) : retestDetail(detailIssue)) : `${roundStrip()}<div class="lhead">
         <div class="srch"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input class="inp" id="fSearch" type="search" placeholder="Search issues" value="${esc(ui.q || '')}" autocomplete="off"></div>
         <div class="seg tabs">
           <button data-view="all" aria-pressed="${ui.view === 'all'}">Issues <span class="cnt" title="Open + reopened">${counts.open}</span></button>
@@ -1784,6 +1869,7 @@
 
   /** Change status; reopening always asks for a note. Returns false if the user cancelled. */
   async function setStatus(id, status, redmineStatusId) {
+    viewCache.delete(id);
     let note = null;
     if (status === 'reopened') {
       const it = state.issues.find((x) => x.id === id);
@@ -2017,7 +2103,7 @@
       else if (mb.dataset.menu === 'project') openProjectMenu(mb);
       return;
     }
-    const go = t.closest('a.go, a.pchip');
+    const go = t.closest('a.go, a.pchip, a.dlink[href^="http"]:not([target]), .pf a.btn[href]');
     if (go) {
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return; // let the browser open a new tab
       e.preventDefault();
@@ -2041,9 +2127,19 @@
         renderList();
         return saveUi();
       }
+      const vi = t.closest('[data-view-issue]');
+      if (vi) {
+        ui.detail = vi.dataset.viewIssue;
+        ui.dmode = 'issue';
+        scrollResetPending = true;
+        renderList();
+        return saveUi();
+      }
       const det = t.closest('[data-detail]');
       if (det) {
+        ui.from = ui.dmode === 'issue' && ui.detail === det.dataset.detail ? ui.detail : null;
         ui.detail = det.dataset.detail;
+        ui.dmode = 'retest';
         scrollResetPending = true;
         renderList();
         return saveUi();
@@ -2063,7 +2159,20 @@
         const a = act.dataset.act;
         if (a === 'closeList') toggleList(false);
         else if (a === 'rounds') await send('openSettings', { section: 'rounds' });
-        else if (a === 'back') {
+        else if (a === 'shot') {
+          const img = act.querySelector('img');
+          if (img) {
+            const blob = await (await fetch(img.src)).blob();
+            window.open(URL.createObjectURL(blob), '_blank', 'noopener');
+          }
+        } else if (a === 'back') {
+          // From "Review fix" go back to the issue details it was opened from; otherwise to the list.
+          if (ui.dmode === 'retest' && ui.from === ui.detail) {
+            ui.dmode = 'issue';
+            ui.from = null;
+            renderList();
+            return saveUi();
+          }
           ui.detail = null;
           renderList();
           saveUi();

@@ -370,5 +370,31 @@ details.dtech code { font-size: 11px; }
 .toast.err { background: var(--red); }
 
 @media (max-width: 1000px) { .mbody { grid-template-columns: 1fr; grid-template-rows: 55% 45%; } .mcanvas { border-right: 0; border-bottom: 1px solid var(--gray2); } }
+
+/* issue details (title click) */
+.did { font: 500 11.5px var(--mono); color: var(--gray9); }
+.dhead .btn svg { margin-right: 2px; }
+.dmeta .dsev { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg); }
+.dmeta .st { cursor: pointer; height: 24px; }
+.dshot { display: block; width: 100%; padding: 0; border-radius: 8px; overflow: hidden; box-shadow: var(--ring); background: var(--bg2); cursor: zoom-in; }
+.dshot img { display: block; width: 100%; height: auto; max-height: 220px; object-fit: contain; background: var(--bg2); }
+.ddesc { white-space: pre-wrap; font-size: 13px; line-height: 1.55; color: var(--fg); overflow-wrap: anywhere; }
+.dflag { display: flex; flex-wrap: wrap; gap: 6px; }
+.dflag code { font: 11.5px var(--mono); background: var(--red-soft); color: #b42318; padding: 2px 6px; border-radius: 5px; }
+.dhist { font-size: 12.5px; line-height: 1.5; padding: 6px 10px; border-radius: 6px; background: var(--bg2); box-shadow: var(--ring); white-space: pre-wrap; }
+.dhist + .dhist { margin-top: 4px; }
+.dkv { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 6px 10px; margin: 0; font-size: 12.5px; }
+.dkv dt { color: var(--gray9); }
+.dkv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.dkv code { font: 11.5px var(--mono); background: var(--gray1); padding: 1px 5px; border-radius: 4px; }
+.dlink { color: var(--blue); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+.dlink:hover { text-decoration: underline; }
+.dlink svg { width: 12px; height: 12px; }
+.errtxt { color: var(--red); }
+.dload { display: flex; align-items: center; gap: 8px; color: var(--gray9); font-size: 13px; padding: 12px 0; }
+.spin { width: 12px; height: 12px; border: 2px solid var(--gray4); border-top-color: var(--fg); border-radius: 50%; animation: kqspin .7s linear infinite; display: inline-block; }
+@keyframes kqspin { to { transform: rotate(360deg); } }
+.pf a.btn { text-decoration: none; color: inherit; }
+.irow .it { cursor: pointer; }
 `;
 })((globalThis.KQA = globalThis.KQA || {}));

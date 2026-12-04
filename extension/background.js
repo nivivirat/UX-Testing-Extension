@@ -642,6 +642,27 @@ const handlers = {
     return { id: issue.id, redmine };
   },
 
+  /** Everything the issue details view shows: full text, annotated screenshot, history. Read-only. */
+  async issueView({ id }) {
+    const i = await K.db.getIssue(id);
+    if (!i) throw new Error(`${id} not found`);
+    K.ensureDescription(i);
+    const shot = (await K.db.getBlob(`${id}:annotated`)) || (await K.db.getBlob(`${id}:raw`));
+    return {
+      id: i.id,
+      description: i.description || '',
+      flagged: i.flagged || [],
+      figma: (i.figma && i.figma.url) || '',
+      scope: (i.scope && i.scope.level) || 'instance',
+      appliesTo: (i.scope && i.scope.appliesTo) || '',
+      element: i.element ? { tag: i.element.tag, selector: i.element.selector || '', component: (i.element.componentChain || []).slice(-3).join(' › '), source: i.element.source || '' } : null,
+      viewport: (i.environment && i.environment.viewport) || null,
+      redmineFields: i.redmineFields || null,
+      history: (i.history || []).filter((h) => h && h.reopenedAt).map((h) => ({ at: h.reopenedAt, note: h.reopenNote || '' })),
+      shot: shot ? await blobToDataUrl(shot) : null,
+    };
+  },
+
   async getIssue({ id }) {
     const issue = await K.db.getIssue(id);
     if (!issue) throw new Error(`${id} not found`);
