@@ -396,5 +396,22 @@ details.dtech code { font-size: 11px; }
 @keyframes kqspin { to { transform: rotate(360deg); } }
 .pf a.btn { text-decoration: none; color: inherit; }
 .irow .it { cursor: pointer; }
+
+/* issue details popup */
+.vdlg .mbody { grid-template-columns: minmax(0,1fr) 400px; }
+.vdlg .tools { align-items: center; }
+.vhint { margin-left: auto; font-size: 11.5px; color: var(--gray7); }
+.vimg { max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; border-radius: 6px; box-shadow: var(--shadow-md); cursor: zoom-in; display: block; }
+.vform { gap: 18px; }
+.vtitle { font-size: 17px; font-weight: 600; line-height: 1.35; letter-spacing: -0.015em; }
+.vmeta { margin-top: -10px; }
+.vsec { display: grid; gap: 6px; }
+.vst { font-size: 12px; font-weight: 600; color: var(--gray9); text-transform: uppercase; letter-spacing: .04em; }
+.vform .ddesc { font-size: 14px; }
+.vform .dkv { font-size: 13px; grid-template-columns: 100px minmax(0,1fr); }
+.vact { display: flex; gap: 8px; position: sticky; bottom: -16px; background: var(--bg); padding: 12px 0 0; border-top: 1px solid var(--gray2); }
+.vact .grow { flex: 1; }
+.dload.center { justify-content: center; padding: 48px; }
+@media (max-width: 1000px) { .vdlg .mbody { grid-template-columns: 1fr; grid-template-rows: 50% 50%; } }
 `;
 })((globalThis.KQA = globalThis.KQA || {}));

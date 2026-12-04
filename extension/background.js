@@ -648,6 +648,7 @@ const handlers = {
     if (!i) throw new Error(`${id} not found`);
     K.ensureDescription(i);
     const shot = (await K.db.getBlob(`${id}:annotated`)) || (await K.db.getBlob(`${id}:raw`));
+    const crop = await K.db.getBlob(`${id}:element`);
     return {
       id: i.id,
       description: i.description || '',
@@ -660,6 +661,8 @@ const handlers = {
       redmineFields: i.redmineFields || null,
       history: (i.history || []).filter((h) => h && h.reopenedAt).map((h) => ({ at: h.reopenedAt, note: h.reopenNote || '' })),
       shot: shot ? await blobToDataUrl(shot) : null,
+      crop: crop ? await blobToDataUrl(crop) : null,
+      route: (i.page && i.page.route) || '',
     };
   },
 

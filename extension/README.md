@@ -52,7 +52,7 @@ full-resolution crop of the selected element (PNG) — usually 30–150 KB per i
 
 ### Issues panel (☰)
 
-- **Issues** tab — one line per issue: severity dot, title (click for the **issue details**: screenshot, description, Redmine, developer result, history, with **Edit**), **↗** to go to the page
+- **Issues** tab — one line per issue: severity dot, title (click to open the **issue details popup**: the screenshot and element crop full size, description, Redmine, developer result, history — with **Edit**, status and Close / Reopen), **↗** to go to the page
   where it was reported, and a status pill — click it to change the status right there.
   Shows **Open** issues by default (Open first, then Reopened); switch to **With dev / Closed / All** with the chips, or type in **Search** (matches titles and
   descriptions).

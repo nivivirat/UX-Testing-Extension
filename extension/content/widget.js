@@ -462,6 +462,8 @@
     // Toolbar badge = issues still open (open + reopened), matching the Issues tab.
     $('count').textContent = state.issues.filter((i) => i.status === 'open' || i.status === 'reopened').length;
     if (!$('list').hidden) renderList();
+    // keep an open details popup in step (e.g. after a status change from its status menu)
+    if (V) (viewCache.has(V.id) ? renderIssueView() : openIssueView(V.id, V.tab));
   }
 
   // ======================================================================= inspector
@@ -1238,6 +1240,7 @@
 
   // ----- editor events
   $('modal').addEventListener('click', (e) => {
+    if (V) return void onIssueViewClick(e).catch((err) => toast(err.message, 'err', 6000));
     if (!E) return;
     const tool = e.target.closest('[data-tool]');
     if (tool) return setTool(tool.dataset.tool);
@@ -1284,6 +1287,13 @@
   });
 
   $('modal').addEventListener('keydown', (e) => {
+    if (V) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeIssueView();
+      }
+      return;
+    }
     if (!E) return;
     const target = e.composedPath()[0] || {};
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
@@ -1602,68 +1612,156 @@
     const d = new Date(iso);
     return isNaN(d) ? String(iso || '').slice(0, 10) : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
   };
-  function issueDetail(i) {
-    const v = viewCache.get(i.id);
-    if (!v) loadIssueView(i.id);
-    const scope = (SCOPE_UI.find(([k]) => k === (v ? v.scope : i.scope)) || [])[1] || '';
+  // ---------- issue details popup (title click) ----------
+  // Full-size, read-only view of one issue in the same popup layout as the editor: the screenshots
+  // large on the left, everything about the issue on the right. Edit / status / Close / Reopen from here.
+  let V = null; // { id, tab: 'screen' | 'element' } while the popup is open
+  async function openIssueView(id, tab) {
+    V = { id, tab: tab || 'screen' };
+    const m = $('modal');
+    m.hidden = false;
+    for (const x of ['dock', 'list']) $(x).style.visibility = 'hidden';
+    if (!viewCache.has(id)) {
+      m.innerHTML = '<div class="mback" data-act="vclose"></div><div class="mdlg vdlg"><div class="dload center"><span class="spin"></span> Loading…</div></div>';
+      try {
+        viewCache.set(id, await send('issueView', { id }));
+      } catch (err) {
+        viewCache.set(id, { error: err.message });
+      }
+    }
+    if (V && V.id === id) renderIssueView();
+  }
+  function closeIssueView() {
+    V = null;
+    const m = $('modal');
+    m.hidden = true;
+    m.innerHTML = '';
+    for (const x of ['dock', 'list']) $(x).style.visibility = '';
+  }
+  function renderIssueView() {
+    if (!V) return;
+    const i = state.issues.find((x) => x.id === V.id) || (state.allIssues || []).find((x) => x.id === V.id);
+    if (!i) return closeIssueView();
+    const v = viewCache.get(i.id) || {};
+    const m = $('modal');
+    if (v.error) {
+      m.innerHTML = `<div class="mback" data-act="vclose"></div><div class="mdlg vdlg"><div class="mh"><span class="ttl">${esc(i.id)}</span><span class="sp"></span><button class="btn ghost" data-act="vclose">Close</button></div><div class="errs" style="margin:16px">${esc(v.error)}</div></div>`;
+      return;
+    }
+    const scope = (SCOPE_UI.find(([k]) => k === (v.scope || i.scope)) || [])[1] || '';
     const link = issueLink(i);
     const fieldNames = Object.fromEntries(Object.entries((link && link.extraFields) || {}).map(([k, f]) => [k, f.name]));
-    const rmFields = v && v.redmineFields ? Object.entries(v.redmineFields).filter(([, x]) => x && (!Array.isArray(x) || x.length)) : [];
+    const rmFields = v.redmineFields ? Object.entries(v.redmineFields).filter(([, x]) => x && (!Array.isArray(x) || x.length)) : [];
     const retest = K.RETEST.includes(i.status);
     const devSum = i.resolution ? devSummary(i) : '';
-    const sec = (title, body) => (body ? `<div class="dsec"><div class="dst">${title}</div>${body}</div>` : '');
-    const body = !v
-      ? '<div class="dload"><span class="spin"></span> Loading…</div>'
-      : v.error
-        ? `<div class="errs">${esc(v.error)}</div>`
-        : [
-            v.shot ? `<button class="dshot" data-act="shot" title="Open the screenshot full size"><img src="${v.shot}" alt="Screenshot of ${esc(i.title)}"></button>` : '',
-            sec('Description', `<div class="ddesc">${esc(v.description || '—')}</div>`),
-            v.flagged.length ? sec('Flagged values', `<div class="dflag">${v.flagged.map((f) => `<code>${esc(f.property)}: ${esc(f.current)}</code>`).join('')}</div>`) : '',
-            i.resolution
-              ? sec(
-                  'From the developer',
-                  `<button class="dnote" data-detail="${esc(i.id)}"><b>${esc(stLabel(i))}</b>${devSum ? ` — ${devSum}` : ''}<span class="more">Review fix ›</span></button>`
-                )
-              : '',
-            v.history.length ? sec(`Reopened ${v.history.length}×`, v.history.map((h) => `<div class="dhist"><span class="muted">${esc(fmtDate(h.at))}</span> ${esc(h.note || 'No note')}</div>`).join('')) : '',
-            sec(
+    const what = v.element ? `&lt;${esc(v.element.tag)}&gt;${v.element.component ? ' ' + esc(v.element.component.split(' › ').pop()) : ''}` : 'Whole screen';
+    const tab = V.tab === 'element' && v.crop ? 'element' : 'screen';
+    const img = tab === 'element' ? v.crop : v.shot;
+    const sec = (title, body) => (body ? `<div class="vsec"><div class="vst">${title}</div>${body}</div>` : '');
+    const href = i.url ? pageUrl(i) : '';
+    m.innerHTML = `
+      <div class="mback" data-act="vclose"></div>
+      <div class="mdlg vdlg" role="dialog" aria-modal="true" aria-label="Issue ${esc(i.id)}">
+        <div class="mh">
+          <span class="ttl">${esc(i.id)}</span>
+          <span class="muted">${what}${v.route ? ' · ' + esc(v.route) : ''}</span>
+          <span class="sp"></span>
+          ${i.redmine && i.redmine.id ? `<a class="btn ghost" href="${esc(i.redmine.url)}" target="_blank" rel="noopener">Redmine #${esc(i.redmine.id)} ↗</a>` : ''}
+          ${href && href !== location.href ? `<a class="btn ghost" data-act="vgo" href="${esc(href)}">↗ Open page</a>` : ''}
+          <button class="btn" data-act="vedit">${ICON.edit} Edit</button>
+          <button class="ibtn" data-act="vclose" title="Close (Esc)" aria-label="Close">${IC.close}</button>
+        </div>
+        <div class="mbody">
+          <section class="mcanvas">
+            <div class="tools">
+              <button class="tool" data-vtab="screen" aria-pressed="${tab === 'screen'}">Screen</button>
+              ${v.crop ? `<button class="tool" data-vtab="element" aria-pressed="${tab === 'element'}">Element</button>` : ''}
+            </div>
+            <div class="cwrap">${img ? `<img class="vimg" src="${img}" alt="${tab === 'element' ? 'Selected element' : 'Annotated screenshot'} of ${esc(i.title)}" data-act="vfull" title="Open full size">` : '<div class="muted">No screenshot saved for this issue.</div>'}</div>
+          </section>
+          <section class="mform vform">
+            <div class="vtitle">${esc(i.title)}</div>
+            <div class="dmeta vmeta">
+              ${statusPill(i)}
+              <span class="dsev"><span class="sdot sd-${esc(i.severity)}"></span>${esc(K.severityLabel(i.severity))}</span>
+              <span class="muted">· ${esc(fmtDate(i.createdAt))}</span>
+            </div>
+            ${sec('Description', `<div class="ddesc">${esc(v.description || '—')}</div>`)}
+            ${(v.flagged || []).length ? sec('Flagged values', `<div class="dflag">${v.flagged.map((f) => `<code>${esc(f.property)}: ${esc(f.current)}</code>`).join('')}</div>`) : ''}
+            ${
+              i.resolution
+                ? sec('From the developer', `<button class="dnote" data-act="vreview"><b>${esc(stLabel(i))}</b>${devSum ? ` — ${devSum}` : ''}<span class="more">Review fix ›</span></button>`)
+                : ''
+            }
+            ${(v.history || []).length ? sec(`Reopened ${v.history.length}×`, v.history.map((h) => `<div class="dhist"><span class="muted">${esc(fmtDate(h.at))}</span> ${esc(h.note || 'No note')}</div>`).join('')) : ''}
+            ${sec(
               'Details',
               `<dl class="dkv">
-                <dt>Page</dt><dd>${i.url ? `<a href="${esc(pageUrl(i))}" class="dlink" title="Go to the page">${esc(pageKey(i))} ${ICON.go}</a>` : '—'}</dd>
                 <dt>Fix scope</dt><dd>${esc(scope)}${v.appliesTo ? ` <span class="muted">· ${esc(v.appliesTo)}</span>` : ''}</dd>
                 ${v.element ? `<dt>Element</dt><dd><code>${esc(v.element.tag)}</code>${v.element.component ? ` <span class="muted">${esc(v.element.component)}</span>` : ''}</dd>` : ''}
                 ${v.element && v.element.source ? `<dt>Source</dt><dd><code>${esc(v.element.source)}</code></dd>` : ''}
-                ${v.viewport ? `<dt>Screen</dt><dd>${v.viewport.width} × ${v.viewport.height}</dd>` : ''}
+                ${v.element && v.element.selector ? `<dt>Selector</dt><dd><code>${esc(v.element.selector)}</code></dd>` : ''}
+                ${v.viewport ? `<dt>Screen size</dt><dd>${v.viewport.width} × ${v.viewport.height}</dd>` : ''}
                 ${i.redmine && i.redmine.id ? `<dt>Redmine</dt><dd><a href="${esc(i.redmine.url)}" target="_blank" rel="noopener" class="dlink">#${esc(i.redmine.id)}${i.redmine.statusName ? ` · ${esc(i.redmine.statusName)}` : ''}</a></dd>` : i.redmine && i.redmine.error ? `<dt>Redmine</dt><dd class="errtxt">${esc(i.redmine.error)}</dd>` : ''}
                 ${rmFields.map(([k, x]) => `<dt>${esc(fieldNames[k] || 'Field ' + k)}</dt><dd>${esc(Array.isArray(x) ? x.join(', ') : x)}</dd>`).join('')}
-                ${v.figma ? `<dt>Figma</dt><dd><a href="${esc(v.figma)}" target="_blank" rel="noopener" class="dlink">Open design ${ICON.go}</a></dd>` : ''}
-                <dt>Reported</dt><dd>${esc(fmtDate(i.createdAt))}</dd>
+                ${v.figma ? `<dt>Figma</dt><dd><a href="${esc(v.figma)}" target="_blank" rel="noopener" class="dlink">Open design ↗</a></dd>` : ''}
               </dl>`
-            ),
-          ].join('');
-    return `
-      <div class="dhead">
-        <button class="ibtn" data-act="back" title="Back to the list">${ICON.back}</button>
-        <span class="did">${esc(i.id)}</span>
-        <span class="sp"></span>
-        <button class="btn sm ghost" data-edit="${esc(i.id)}">${ICON.edit} Edit</button>
-      </div>
-      <div class="pb dbody">
-        <div class="dtitle">${esc(i.title)}</div>
-        <div class="dmeta">
-          ${statusPill(i)}
-          <span class="dsev"><span class="sdot sd-${esc(i.severity)}"></span>${esc(K.severityLabel(i.severity))}</span>
+            )}
+            ${
+              retest
+                ? `<div class="vact"><button class="btn" data-set="reopened" data-id="${esc(i.id)}">${ICON.undo} Reopen</button><button class="btn primary grow" data-set="closed" data-id="${esc(i.id)}">${ICON.check} Close</button></div>`
+                : ''
+            }
+          </section>
         </div>
-        ${body}
-      </div>
-      ${
-        retest
-          ? `<div class="pf"><button class="btn" data-set="reopened" data-id="${esc(i.id)}">${ICON.undo} Reopen</button><button class="btn primary grow" data-set="closed" data-id="${esc(i.id)}">${ICON.check} Close</button></div>`
-          : i.url
-            ? `<div class="pf"><a class="btn grow" href="${esc(pageUrl(i))}">${ICON.go} Go to the page</a></div>`
-            : ''
-      }`;
+      </div>`;
+    const f = m.querySelector('.ibtn[data-act="vclose"]');
+    if (f) f.focus({ preventScroll: true });
+  }
+  async function onIssueViewClick(e) {
+    const t = e.target;
+    const mb = t.closest('[data-menu="status"]');
+    if (mb) return openStatusMenu(mb);
+    const tb = t.closest('[data-vtab]');
+    if (tb) {
+      V.tab = tb.dataset.vtab;
+      return renderIssueView();
+    }
+    const set = t.closest('[data-set]');
+    if (set) {
+      const ok = await setStatus(set.dataset.id, set.dataset.set);
+      if (ok === true) toast(set.dataset.set === 'closed' ? 'Closed' : 'Reopened — your note goes to the developer in the next export');
+      return;
+    }
+    const act = t.closest('[data-act]');
+    if (!act) return;
+    const a = act.dataset.act;
+    const id = V.id;
+    if (a === 'vclose') closeIssueView();
+    else if (a === 'vfull') {
+      const blob = await (await fetch(act.getAttribute('src'))).blob();
+      window.open(URL.createObjectURL(blob), '_blank', 'noopener');
+    } else if (a === 'vgo') {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return; // new tab
+      e.preventDefault();
+      closeIssueView();
+      navigateTo(act.getAttribute('href'));
+    } else if (a === 'vedit') {
+      const { issue, raw } = await send('getIssue', { id });
+      if (!raw) return toast('The screenshot for this issue is missing.', 'err');
+      closeIssueView();
+      pauseInspect();
+      await openEditor(issue, raw, false);
+    } else if (a === 'vreview') {
+      // the developer's checklist lives in the panel's Retest view
+      closeIssueView();
+      ui.detail = id;
+      ui.dmode = 'retest';
+      ui.from = null;
+      if ($('list').hidden) toggleList(true);
+      else renderList();
+      saveUi();
+    }
   }
 
   /** Current testing round in one line; opens the Rounds page. */
@@ -1692,7 +1790,7 @@
     const p = $('list');
     const s = state.settings;
     const detailIssue = ui.detail && state.issues.find((x) => x.id === ui.detail);
-    if (ui.detail && !detailIssue) ui.detail = null;
+    if (ui.detail && (!detailIssue || ui.dmode === 'issue')) ui.detail = null; // details now open in a popup
     // Order: Open first, then Reopened, then the rest; newest first within each.
     const RANK = { open: 0, reopened: 1, fixed: 2, 'partially-fixed': 3, unresolved: 4, closed: 5 };
     const all = [...state.issues].sort((a, b) => (RANK[a.status] ?? 9) - (RANK[b.status] ?? 9) || (a.createdAt < b.createdAt ? 1 : -1));
@@ -1723,7 +1821,7 @@
         <button class="ibtn" data-act="settings" title="Settings & projects">⚙</button>
         <button class="ibtn" data-act="closeList" title="Close">${IC.close}</button>
       </div>
-      ${detailIssue ? (ui.dmode === 'issue' ? issueDetail(detailIssue) : retestDetail(detailIssue)) : `${roundStrip()}<div class="lhead">
+      ${detailIssue ? retestDetail(detailIssue) : `${roundStrip()}<div class="lhead">
         <div class="srch"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input class="inp" id="fSearch" type="search" placeholder="Search issues" value="${esc(ui.q || '')}" autocomplete="off"></div>
         <div class="seg tabs">
           <button data-view="all" aria-pressed="${ui.view === 'all'}">Issues <span class="cnt" title="Open + reopened">${counts.open}</span></button>
@@ -2128,13 +2226,7 @@
         return saveUi();
       }
       const vi = t.closest('[data-view-issue]');
-      if (vi) {
-        ui.detail = vi.dataset.viewIssue;
-        ui.dmode = 'issue';
-        scrollResetPending = true;
-        renderList();
-        return saveUi();
-      }
+      if (vi) return openIssueView(vi.dataset.viewIssue);
       const det = t.closest('[data-detail]');
       if (det) {
         ui.from = ui.dmode === 'issue' && ui.detail === det.dataset.detail ? ui.detail : null;
@@ -2167,12 +2259,6 @@
           }
         } else if (a === 'back') {
           // From "Review fix" go back to the issue details it was opened from; otherwise to the list.
-          if (ui.dmode === 'retest' && ui.from === ui.detail) {
-            ui.dmode = 'issue';
-            ui.from = null;
-            renderList();
-            return saveUi();
-          }
           ui.detail = null;
           renderList();
           saveUi();
