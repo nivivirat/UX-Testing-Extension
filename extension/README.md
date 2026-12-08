@@ -115,6 +115,27 @@ Rounds page: tiles for the current round (new issues, from developer, closed, re
 and a table of every round, including how many issues were sent to the developer. Testing done
 before rounds existed is counted in Round 1.
 
+**Round update to share:** click **Copy** on the round strip in the toolbar (or on any round in
+Settings → Testing rounds) to copy the update, ready to paste into Teams or email:
+
+```
+UX Testing Update
+Bug Summary:
+
+* Total Bugs: 9
+* Fixed: 9
+* Closed: 8
+* Reopened: 1
+* New Issues: 0
+
+Total Open Bugs: 1 (1 Reopened)
+```
+
+*Total Bugs* = every bug touched in the round (reported, returned by the developer, closed or
+reopened). *Fixed* = returned as fixed or partly fixed (a *Couldn't fix* line is added only when
+there are any). *Total Open Bugs* = open + reopened at the end of the round (right now for the round
+in progress). Right after **Export**, Copy gives the round you just finished.
+
 ### Export and retest
 
 - **Export ZIP** saves `<PROJECT>-QA-<date>-<ENV>-<INITIALS>.zip` to Downloads for the current project.

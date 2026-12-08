@@ -274,3 +274,12 @@ details.fold[open] > summary .chev { transform: rotate(180deg); }
 .subh + details.more { padding-top: 12px; }
 .side a { white-space: nowrap; }
 @media (max-width: 760px) { .shead { align-items: flex-start; } .hact { width: 100%; } .side { padding-bottom: 4px; } }
+
+/* round update (copy) */
+.tiles.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.card.report { margin-bottom: 24px; }
+.rph { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px 0; }
+.rph p { margin: 2px 0 0; font-size: 13px; }
+.rtext { margin: 12px 20px 20px; padding: 14px 16px; background: var(--bg2); border-radius: 8px; box-shadow: var(--ring); font: 13px/1.6 var(--sans); white-space: pre-wrap; color: var(--fg); }
+.rtable td:last-child { width: 1%; }
+@media (max-width: 900px) { .tiles.six { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

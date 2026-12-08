@@ -413,5 +413,13 @@ details.dtech code { font-size: 11px; }
 .vact .grow { flex: 1; }
 .dload.center { justify-content: center; padding: 48px; }
 @media (max-width: 1000px) { .vdlg .mbody { grid-template-columns: 1fr; grid-template-rows: 50% 50%; } }
+
+/* round strip + copy update */
+.rstripw { display: flex; align-items: stretch; background: var(--bg2); border-bottom: 1px solid var(--gray2); }
+.rstripw .rstrip { border-bottom: 0; flex: 1; min-width: 0; }
+.rcopy { display: inline-flex; align-items: center; gap: 5px; padding: 0 12px; font-size: 12px; font-weight: 500; color: var(--fg); border-left: 1px solid var(--gray2); white-space: nowrap; }
+.rcopy:hover { background: var(--gray1); }
+.rstripw .rstrip { gap: 10px; white-space: nowrap; overflow: hidden; }
+.rstripw .rstrip .rs { white-space: nowrap; }
 `;
 })((globalThis.KQA = globalThis.KQA || {}));

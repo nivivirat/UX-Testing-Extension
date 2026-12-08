@@ -119,7 +119,8 @@ async function currentRoundSummary() {
   const all = K.roundStats(rounds, events);
   const last = all[all.length - 1];
   // After an export the next round has not started yet — show it as "Round N+1, not started".
-  return last && last.inProgress ? last : { n: (last ? last.n : 0) + 1, inProgress: true, notStarted: true, created: 0, closed: 0, reopened: 0, fromDev: 0 };
+  // previous = the round just finished (e.g. by Export): its update is the one to send now
+  return last && last.inProgress ? last : { n: (last ? last.n : 0) + 1, inProgress: true, notStarted: true, created: 0, closed: 0, reopened: 0, fromDev: 0, total: 0, fixed: 0, previous: last || null };
 }
 
 // ---------- Redmine ----------
@@ -521,7 +522,8 @@ const handlers = {
   async finishRound({ projectId }) {
     const pid = projectId || (await K.db.getActiveProjectId());
     const open = (await K.db.getAllIssues()).filter((i) => K.db.projectOf(i) === pid && K.exporter.isActive(i)).length;
-    return K.db.finishRound(pid, { openAtEnd: open });
+    const reopenedAtEnd = (await K.db.getAllIssues()).filter((i) => K.db.projectOf(i) === pid && K.normStatus(i.status) === 'reopened').length;
+    return K.db.finishRound(pid, { openAtEnd: open, reopenedAtEnd });
   },
 
   /** Open the settings page (projects / preferences / backup) in a tab. */
@@ -896,7 +898,8 @@ const handlers = {
     await chrome.downloads.download({ url: 'data:application/zip;base64,' + b64(bytes), filename: folder + '.zip', saveAs: false });
     // Sending the report to the developers ends this testing round; the next action starts a new one.
     await K.db.logEvent(pid, 'exported', null, { count: detailed });
-    const round = await K.db.finishRound(pid, { sent: detailed, openAtEnd: detailed });
+    const reopenedAtEnd = (await K.db.getAllIssues()).filter((i) => K.db.projectOf(i) === pid && K.normStatus(i.status) === 'reopened').length;
+    const round = await K.db.finishRound(pid, { sent: detailed, openAtEnd: detailed, reopenedAtEnd });
     return { folder, count: detailed, listed, missing, round };
   },
 };

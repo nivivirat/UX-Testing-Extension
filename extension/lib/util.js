@@ -408,6 +408,8 @@
       const closed = ids('closed');
       const reopened = ids('reopened');
       const exp = ev.filter((e) => e.type === 'exported').pop();
+      // every bug touched this round: reported, answered by the developer, closed or reopened
+      const total = new Set(ev.filter((e) => ['created', 'devResult', 'closed', 'reopened'].includes(e.type)).map((e) => e.id)).size;
       return {
         n: r.n,
         startedAt: r.startedAt,
@@ -424,8 +426,25 @@
         passRate: closed + reopened ? Math.round((closed / (closed + reopened)) * 100) : null,
         sent: r.sent ?? (exp ? exp.count : null),
         openAtEnd: r.openAtEnd ?? null,
+        reopenedAtEnd: r.reopenedAtEnd ?? null,
+        total,
+        fixed: ids('devResult', (e) => e.to === 'fixed' || e.to === 'partially-fixed'),
       };
     });
+
+  /**
+   * The round update in the tester's own format (plain text, ready to paste into Teams / email).
+   * openNow / reopenedNow: open + reopened bugs right now (live round) — finished rounds use their snapshot.
+   */
+  K.roundReport = (r, openNow, reopenedNow) => {
+    const open = r.inProgress ? openNow : r.openAtEnd ?? openNow;
+    const reo = r.inProgress ? reopenedNow : r.reopenedAtEnd ?? reopenedNow;
+    const L = ['UX Testing Update', 'Bug Summary:', '', `* Total Bugs: ${r.total}`, `* Fixed: ${r.fixed}`];
+    if (r.devCouldnt) L.push(`* Couldn't fix: ${r.devCouldnt}`);
+    L.push(`* Closed: ${r.closed}`, `* Reopened: ${r.reopened}`, `* New Issues: ${r.created}`, '');
+    L.push(`Total Open Bugs: ${open ?? 0}${reo ? ` (${reo} Reopened)` : ''}`);
+    return L.join('\n');
+  };
 
   // ---------- misc ----------
 

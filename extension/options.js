@@ -471,45 +471,79 @@
     const cur = stats[stats.length - 1];
     const live = cur && cur.inProgress;
     $('finishRound').hidden = !live;
+    const issues = (await db.getAllIssues()).filter((i) => db.projectOf(i) === roundsProject);
+    const openNow = issues.filter((i) => ['open', 'reopened'].includes(K.normStatus(i.status))).length;
+    const reopenedNow = issues.filter((i) => K.normStatus(i.status) === 'reopened').length;
+    roundTexts = Object.fromEntries(stats.map((r) => [r.n, K.roundReport(r, openNow, reopenedNow)]));
 
-    // Current round as stat tiles: numbers in ink; status words always written, colour only as a dot.
+    // Current round: the same numbers as the update you send, then the update itself, ready to copy.
     const tile = (label, value, sub = '', dot = '') =>
       `<div class="tile"><div class="tl">${dot ? `<span class="tdot" style="background:${dot}"></span>` : ''}${label}</div><div class="tv">${value}</div>${sub ? `<div class="ts">${sub}</div>` : ''}</div>`;
     if (cur) {
       const head = live ? `Round ${cur.n} — in progress` : `Round ${cur.n} — finished ${day(cur.endedAt)}`;
+      const openShown = live ? openNow : cur.openAtEnd ?? openNow;
+      const reoShown = live ? reopenedNow : cur.reopenedAtEnd ?? reopenedNow;
       $('roundCurrent').innerHTML = `
         <div class="rhead"><b>${head}</b><span class="muted">started ${day(cur.startedAt)}${cur.backfilled ? ' · includes testing from before rounds were tracked' : ''}</span></div>
-        <div class="tiles">
-          ${tile('New issues', cur.created)}
-          ${tile('From developer', cur.fromDev, cur.fromDev ? `${cur.devFixed} fixed · ${cur.devPartly} partly · ${cur.devCouldnt} couldn't` : '')}
+        <div class="tiles six">
+          ${tile('Total bugs', cur.total)}
+          ${tile('Fixed', cur.fixed, cur.devCouldnt ? `${cur.devCouldnt} couldn't fix` : 'by the developer')}
           ${tile('Closed', cur.closed, 'passed retest', '#107D32')}
           ${tile('Reopened', cur.reopened, 'failed retest', '#E5484D')}
-          ${tile('Pass rate', cur.passRate == null ? '—' : cur.passRate + '%', cur.passRate == null ? 'nothing retested yet' : `${cur.closed} of ${cur.closed + cur.reopened} retested`)}
+          ${tile('New issues', cur.created)}
+          ${tile('Open bugs', openShown, reoShown ? `${reoShown} reopened` : live ? 'right now' : 'at the end')}
+        </div>
+        <div class="card report">
+          <div class="rph"><div><b>Round update</b><p class="muted">Paste it into Teams, email or WhatsApp.</p></div><button class="btn primary" data-copy="${cur.n}">Copy</button></div>
+          <pre class="rtext" id="roundText">${esc(roundTexts[cur.n])}</pre>
         </div>`;
     } else $('roundCurrent').innerHTML = '';
 
-    // Every round, newest first.
+    // Every round, newest first — each with its own Copy.
     const rows = [...stats].reverse();
     $('roundTable').innerHTML = rows.length
       ? `<table class="rtable">
-          <thead><tr><th>Round</th><th>Dates</th><th class="num">New</th><th class="num">From dev</th><th class="num">Closed</th><th class="num">Reopened</th><th class="num">Pass rate</th><th class="num">Sent to dev</th></tr></thead>
+          <thead><tr><th>Round</th><th>Dates</th><th class="num">Total</th><th class="num">Fixed</th><th class="num">Closed</th><th class="num">Reopened</th><th class="num">New</th><th class="num">Open at end</th><th></th></tr></thead>
           <tbody>${rows
             .map(
               (r) => `<tr>
                 <td><b>Round ${r.n}</b>${r.inProgress ? ' <span class="badge">In progress</span>' : ''}</td>
                 <td class="muted">${day(r.startedAt)} – ${r.endedAt ? day(r.endedAt) : 'now'}</td>
-                <td class="num">${r.created}</td>
-                <td class="num">${r.fromDev}</td>
+                <td class="num">${r.total}</td>
+                <td class="num">${r.fixed}</td>
                 <td class="num">${r.closed}</td>
                 <td class="num">${r.reopened}</td>
-                <td class="num">${r.passRate == null ? '—' : r.passRate + '%'}</td>
-                <td class="num">${r.sent == null ? '—' : r.sent}</td>
+                <td class="num">${r.created}</td>
+                <td class="num">${r.inProgress ? openNow : r.openAtEnd == null ? '—' : r.openAtEnd}</td>
+                <td class="num"><button class="btn sm ghost" data-copy="${r.n}" title="Copy Round ${r.n} update">Copy</button></td>
               </tr>`
             )
             .join('')}</tbody>
         </table>`
       : '<div class="empty">No rounds yet.</div>';
   }
+  let roundTexts = {};
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+  }
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-copy]');
+    if (!b) return;
+    await copyText(roundTexts[b.dataset.copy] || '');
+    const was = b.textContent;
+    b.textContent = 'Copied ✓';
+    setTimeout(() => (b.textContent = was), 1500);
+    toast(`Round ${b.dataset.copy} update copied`);
+  });
   $('roundProjects').addEventListener('click', (e) => {
     const b = e.target.closest('[data-rp]');
     if (!b) return;
@@ -519,7 +553,8 @@
   $('finishRound').onclick = async () => {
     if (!confirm('Finish this round now? The next thing you do (report, retest, import) starts a new round. Exporting also finishes a round.')) return;
     const open = (await db.getAllIssues()).filter((i) => db.projectOf(i) === roundsProject && ['open', 'reopened'].includes(K.normStatus(i.status))).length;
-    const n = await db.finishRound(roundsProject, { openAtEnd: open });
+    const reopenedAtEnd = (await db.getAllIssues()).filter((i) => db.projectOf(i) === roundsProject && K.normStatus(i.status) === 'reopened').length;
+    const n = await db.finishRound(roundsProject, { openAtEnd: open, reopenedAtEnd });
     toast(`Round ${n} finished`);
     renderRounds();
   };

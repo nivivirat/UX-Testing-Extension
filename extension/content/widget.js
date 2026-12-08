@@ -1440,6 +1440,7 @@
     go: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M8 7h9v9"/></svg>',
     chev: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
     check: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>',
     undo: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg>',
   };
   /** Icon-only link to the page where the issue was reported (opens in this tab; toolbar comes back). */
@@ -1769,11 +1770,39 @@
     const r = state.round;
     if (!r) return '';
     const stat = (n, label) => `<span class="rs"><b>${n}</b> ${label}</span>`;
-    return `<button class="rstrip" data-act="rounds" title="See every round">
-      <span class="rn">Round ${r.n}</span>
-      ${r.notStarted ? '<span class="rs muted">starts with your next action</span>' : stat(r.created, 'new') + stat(r.closed, 'closed') + stat(r.reopened, 'reopened')}
-      <span class="more">All rounds ›</span>
-    </button>`;
+    const copyN = r.notStarted ? r.previous && r.previous.n : r.n;
+    return `<div class="rstripw">
+      <button class="rstrip" data-act="rounds" title="See every round">
+        <span class="rn">Round ${r.n}</span>
+        ${r.notStarted ? '<span class="rs muted">starts with your next action</span>' : stat(r.created, 'new') + stat(r.closed, 'closed') + stat(r.reopened, 'reopened')}
+        <span class="more">All rounds ›</span>
+      </button>
+      ${copyN ? `<button class="rcopy" data-act="copyRound" title="Copy the Round ${copyN} update (UX Testing Update text)">${ICON.copy} Copy</button>` : ''}
+    </div>`;
+  }
+  /** "UX Testing Update" text for the round in progress, or the one just finished by Export. */
+  async function copyRoundUpdate(btn) {
+    const r = state.round;
+    const round = r && (r.notStarted ? r.previous : r);
+    if (!round) return;
+    const openNow = state.issues.filter((i) => i.status === 'open' || i.status === 'reopened').length;
+    const reopenedNow = state.issues.filter((i) => i.status === 'reopened').length;
+    const text = K.roundReport(round, openNow, reopenedNow);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      shadow.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    if (btn) {
+      btn.innerHTML = `${ICON.check} Copied`;
+      setTimeout(() => (btn.innerHTML = `${ICON.copy} Copy`), 1500);
+    }
+    toast(`Round ${round.n} update copied — paste it into Teams or email`);
   }
 
   /** Reopen note pre-filled with what is still open: unticked points + points the dev didn't fix. */
@@ -2251,6 +2280,7 @@
         const a = act.dataset.act;
         if (a === 'closeList') toggleList(false);
         else if (a === 'rounds') await send('openSettings', { section: 'rounds' });
+        else if (a === 'copyRound') await copyRoundUpdate(act);
         else if (a === 'shot') {
           const img = act.querySelector('img');
           if (img) {
