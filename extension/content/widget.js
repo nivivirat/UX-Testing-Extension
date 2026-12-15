@@ -376,6 +376,61 @@
   document.documentElement.appendChild(host);
   const $ = (id) => shadow.getElementById(id);
 
+  // ---------- working over the app's own popups (dialogs, drawers, menus) ----------
+  // 1. App popups close when they see a click or focus "outside" them, and trap focus and scrolling.
+  //    Events from the toolbar stop at our host, so the page never sees them: the popup stays open,
+  //    our inputs keep focus, and our panels scroll. (Our own listeners are inside the shadow root or
+  //    in the capture phase, so they still run.)
+  for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'auxclick', 'touchstart', 'touchend', 'touchmove', 'wheel', 'focusin', 'focusout', 'input', 'change', 'beforeinput', 'paste', 'copy', 'cut'])
+    host.addEventListener(t, (e) => e.stopPropagation());
+  // 2. The browser's own <dialog> / popover sit in the "top layer", above any z-index. Put the toolbar
+  //    in the top layer too, and back on top whenever the page opens one.
+  // 3. A modal <dialog> makes everything outside it unclickable, so while one is open the toolbar
+  //    lives inside it (it is position:fixed, so it does not move on screen).
+  const canPopover = typeof host.showPopover === 'function';
+  if (canPopover) host.setAttribute('popover', 'manual');
+  let raising = false;
+  function raiseHost() {
+    if (!canPopover || !host.isConnected) return;
+    raising = true;
+    try {
+      if (host.matches(':popover-open')) host.hidePopover();
+      host.showPopover();
+    } catch {
+      /* not allowed right now (e.g. inside a closing dialog) — z-index still applies */
+    }
+    raising = false;
+  }
+  function placeHost() {
+    if (destroyed) return;
+    const modal = [...document.querySelectorAll('dialog[open]')].reverse().find((d) => {
+      try {
+        return d.matches(':modal');
+      } catch {
+        return false;
+      }
+    });
+    const parent = modal || document.documentElement;
+    if (host.parentNode !== parent) parent.appendChild(host);
+    raiseHost();
+  }
+  let placeQueued = false;
+  const queuePlace = () => {
+    if (placeQueued) return;
+    placeQueued = true;
+    setTimeout(() => {
+      placeQueued = false;
+      placeHost();
+    }, 0);
+  };
+  let destroyed = false;
+  const dialogWatch = new MutationObserver((muts) => {
+    if (muts.some((m) => m.target !== host && m.target.nodeName === 'DIALOG')) queuePlace();
+  });
+  dialogWatch.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['open'] });
+  document.addEventListener('toggle', (e) => !raising && e.target !== host && e.newState === 'open' && queuePlace(), true);
+  placeHost();
+
   // Keep typing inside the toolbar away from the page's own keyboard shortcuts.
   for (const t of ['keydown', 'keyup', 'keypress']) shadow.addEventListener(t, (e) => e.stopPropagation());
 
@@ -2410,6 +2465,8 @@
 
   function destroy() {
     stopInspect();
+    destroyed = true;
+    dialogWatch.disconnect();
     host.remove();
     window.__kqaWidget = null;
   }
