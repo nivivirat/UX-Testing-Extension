@@ -82,6 +82,15 @@ Status and priority mappings are pre-filled by name and can be changed.
   fields. *Ask for each bug* adds a picker to the editor (it remembers the last value); or pick one
   value for every bug, or *Don't send*. If Redmine refuses a bug because a field "cannot be blank",
   the field is detected automatically and asked for from then on.
+- **What each Redmine project requires is checked with Redmine itself.** Every project can demand
+  different fields — custom ones (Severity, Pmo module, Module…) and built-in ones its workflow makes
+  compulsory (Category, Target version, Assignee, Start/Due date…). When a project is linked, when its
+  page in Settings is opened (or **Check again** is clicked), and before its first bug is sent, the
+  extension sends Redmine a request with an empty title — which Redmine always refuses, so **nothing is
+  created** — and reads the list of fields it says are missing. It then fills in what it can (severity,
+  a list with a single choice, today's date) and asks for the rest in the editor
+  (*Required by Redmine*). If a project's rules change later, a refused bug triggers the same check and
+  is sent again when possible.
 - **Saving an issue** creates the Redmine issue with the description, page, technical details and
   both screenshots (and updates the description when you edit it later).
 - **Redmine is the source of truth for status.** Issues in Redmine show Redmine's own status

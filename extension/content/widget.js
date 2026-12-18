@@ -1155,6 +1155,13 @@
     const prev = (state.allIssues || []).find((x) => x.projectId === pid && x.id !== i.id && x.redmineFields && x.redmineFields[id]);
     return prev ? prev.redmineFields[id] : '';
   }
+  // Choices are plain values ("Plans") for custom fields, or { v: id, label } for built-in ones (Target version…).
+  const fieldOpts = (f) => (f.values || []).map((x) => (x && typeof x === 'object' ? { v: x.v, label: x.label } : { v: x, label: String(x) }));
+  const fieldLabel = (f, v) => {
+    const list = Array.isArray(v) ? v : [v];
+    const opts = fieldOpts(f);
+    return list.map((x) => (opts.find((o) => String(o.v) === String(x)) || { label: x }).label).join(', ');
+  };
   function renderRedmineFields() {
     const box = $('eRm');
     if (!box || !E) return;
@@ -1172,15 +1179,18 @@
       ask
         .map(([id, f]) => {
           const v = i.redmineFields[id];
-          const shown = Array.isArray(v) ? v.join(', ') : v;
-          return (f.values || []).length
-            ? `<div class="fld"><span>${esc(f.name)}</span><button type="button" class="inp pick${shown ? '' : ' empty'}" data-rmf="${esc(id)}" aria-haspopup="listbox">${esc(shown || 'Choose…')}${ICON.chev}</button></div>`
-            : `<label class="fld"><span>${esc(f.name)}</span><input class="inp" data-rmtext="${esc(id)}" value="${esc(shown || '')}" autocomplete="off"></label>`;
+          const has = !(v == null || v === '' || (Array.isArray(v) && !v.length));
+          const req = f.required ? ' <em class="req">Required by Redmine</em>' : '';
+          if (fieldOpts(f).length)
+            return `<div class="fld"><span>${esc(f.name)}${req}</span><button type="button" class="inp pick${has ? '' : ' empty'}" data-rmf="${esc(id)}" aria-haspopup="listbox">${esc(has ? fieldLabel(f, v) : 'Choose…')}${ICON.chev}</button></div>`;
+          const type = f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text';
+          return `<label class="fld"><span>${esc(f.name)}${req}</span><input class="inp${has ? '' : ' empty'}" type="${type}" data-rmtext="${esc(id)}" value="${esc(has ? String(v) : '')}" autocomplete="off"></label>`;
         })
         .join('');
     for (const inp of box.querySelectorAll('[data-rmtext]'))
       inp.oninput = () => {
         i.redmineFields[inp.dataset.rmtext] = inp.value.trim();
+        inp.classList.toggle('empty', !inp.value.trim());
         E.dirty = true;
       };
   }
@@ -1189,16 +1199,13 @@
     const f = (askFields(E.issue).find(([k]) => k === id) || [])[1];
     if (!f) return;
     const cur = E.issue.redmineFields[id];
-    openMenu(
-      btn,
-      [{ heading: f.name }, ...f.values.map((v) => ({ value: v, label: v, checked: Array.isArray(cur) ? cur.includes(v) : cur === v }))],
-      (pick) => {
-        if (!pick || pick.heading) return;
-        E.issue.redmineFields[id] = f.multiple ? [pick.value] : pick.value;
-        E.dirty = true;
-        renderRedmineFields();
-      }
-    );
+    const isCur = (v) => (Array.isArray(cur) ? cur.map(String).includes(String(v)) : String(cur) === String(v));
+    openMenu(btn, [{ heading: f.name }, ...fieldOpts(f).map((o) => ({ value: o.v, label: o.label, checked: isCur(o.v) }))], (pick) => {
+      if (!pick || pick.heading) return;
+      E.issue.redmineFields[id] = f.multiple ? [pick.value] : pick.value;
+      E.dirty = true;
+      renderRedmineFields();
+    });
   }
   function missingRedmineFields() {
     if (!E) return [];
@@ -1759,7 +1766,7 @@
                 ${v.element && v.element.selector ? `<dt>Selector</dt><dd><code>${esc(v.element.selector)}</code></dd>` : ''}
                 ${v.viewport ? `<dt>Screen size</dt><dd>${v.viewport.width} × ${v.viewport.height}</dd>` : ''}
                 ${i.redmine && i.redmine.id ? `<dt>Redmine</dt><dd><a href="${esc(i.redmine.url)}" target="_blank" rel="noopener" class="dlink">#${esc(i.redmine.id)}${i.redmine.statusName ? ` · ${esc(i.redmine.statusName)}` : ''}</a></dd>` : i.redmine && i.redmine.error ? `<dt>Redmine</dt><dd class="errtxt">${esc(i.redmine.error)}</dd>` : ''}
-                ${rmFields.map(([k, x]) => `<dt>${esc(fieldNames[k] || 'Field ' + k)}</dt><dd>${esc(Array.isArray(x) ? x.join(', ') : x)}</dd>`).join('')}
+                ${rmFields.map(([k, x]) => `<dt>${esc(fieldNames[k] || 'Field ' + k)}</dt><dd>${esc(fieldLabel((link && link.extraFields && link.extraFields[k]) || {}, x))}</dd>`).join('')}
                 ${v.figma ? `<dt>Figma</dt><dd><a href="${esc(v.figma)}" target="_blank" rel="noopener" class="dlink">Open design ↗</a></dd>` : ''}
               </dl>`
             )}

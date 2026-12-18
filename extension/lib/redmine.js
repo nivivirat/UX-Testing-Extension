@@ -52,7 +52,11 @@
     if (res.status === 401) throw new Error('Redmine rejected the API key (401). Check the key under My account → API access key.');
     if (res.status === 403) throw new Error('Redmine says you have no permission for this (403). Ask for access to the project.');
     if (res.status === 404) throw new Error('Not found in Redmine (404) — check the address, project or issue number.');
-    if (res.status === 422) throw new Error('Redmine refused: ' + ((data && data.errors && data.errors.join('; ')) || 'invalid data (422)'));
+    if (res.status === 422) {
+      const err = new Error('Redmine refused: ' + ((data && data.errors && data.errors.join('; ')) || 'invalid data (422)'));
+      err.errors = (data && data.errors) || [];
+      throw err;
+    }
     throw new Error(`Redmine error ${res.status}${data && data.errors ? ': ' + data.errors.join('; ') : ''}`);
   };
 
@@ -198,6 +202,74 @@
       low: pick(/minor/i, /^low$/i, /low/i, /trivial/i),
     };
   };
+
+  // ---------- what a project requires (works without admin rights) ----------
+  // Built-in issue fields a project's workflow can make compulsory, by the label Redmine uses in errors.
+  R.CORE_FIELDS = [
+    { re: /^assignee$/i, param: 'assigned_to_id', name: 'Assignee', type: 'list', source: 'members' },
+    { re: /^category$/i, param: 'category_id', name: 'Category', type: 'list', source: 'categories' },
+    { re: /^target version$/i, param: 'fixed_version_id', name: 'Target version', type: 'list', source: 'versions' },
+    { re: /^start date$/i, param: 'start_date', name: 'Start date', type: 'date', mode: 'today' },
+    { re: /^due date$/i, param: 'due_date', name: 'Due date', type: 'date' },
+    { re: /^estimated time$/i, param: 'estimated_hours', name: 'Estimated time', type: 'number' },
+    { re: /^% done$/i, param: 'done_ratio', name: '% Done', type: 'number', mode: 'fixed', value: '0' },
+    { re: /^parent task$/i, param: 'parent_issue_id', name: 'Parent task', type: 'number' },
+  ];
+  R.coreField = (label) => R.CORE_FIELDS.find((f) => f.re.test(String(label || '').trim())) || null;
+
+  /** Categories, open target versions and members of a project — the choices for built-in list fields. */
+  R.projectLists = async (cfg, projectId) => {
+    const out = { categories: [], versions: [], members: [] };
+    const pid = encodeURIComponent(projectId);
+    try {
+      const d = await R.call(cfg, 'GET', `/projects/${pid}/issue_categories.json`);
+      out.categories = ((d && d.issue_categories) || []).map((c) => ({ v: c.id, label: c.name }));
+    } catch {
+      /* hidden or none */
+    }
+    try {
+      const d = await R.call(cfg, 'GET', `/projects/${pid}/versions.json`);
+      out.versions = ((d && d.versions) || []).filter((v) => v.status === 'open').map((v) => ({ v: v.id, label: v.name }));
+    } catch {
+      /* hidden or none */
+    }
+    try {
+      for (let offset = 0; offset < 1000; offset += 100) {
+        const d = await R.call(cfg, 'GET', `/projects/${pid}/memberships.json`, { query: { limit: 100, offset } });
+        const list = (d && d.memberships) || [];
+        for (const m of list) if (m.user && !out.members.some((x) => x.v === m.user.id)) out.members.push({ v: m.user.id, label: m.user.name });
+        if (!list.length || offset + list.length >= (d.total_count || 0)) break;
+      }
+    } catch {
+      /* hidden */
+    }
+    return out;
+  };
+
+  /**
+   * Ask Redmine what a new bug in this project needs, WITHOUT creating one: the request has an empty
+   * title, which Redmine always refuses — and its refusal lists every other field it is missing or
+   * does not accept. Returns { blank: [labels], invalid: [labels], other: [messages] }.
+   */
+  R.checkRequired = async (cfg, issue) => {
+    try {
+      const d = await R.call(cfg, 'POST', '/issues.json', { json: { issue: { ...issue, subject: '' } } });
+      // Should never happen (Redmine requires a subject) — report it rather than hide it.
+      return { blank: [], invalid: [], other: [], createdId: d && d.issue && d.issue.id };
+    } catch (e) {
+      if (!e.errors) throw e;
+      const out = { blank: [], invalid: [], other: [] };
+      for (const msg of e.errors) {
+        let m;
+        if (/^subject cannot be blank$/i.test(msg)) continue;
+        if ((m = msg.match(/^(.+?) cannot be blank$/i))) out.blank.push(m[1].trim());
+        else if ((m = msg.match(/^(.+?) is not included in the list$/i)) || (m = msg.match(/^(.+?) is invalid$/i))) out.invalid.push(m[1].trim());
+        else out.other.push(msg);
+      }
+      return out;
+    }
+  };
+
 
   /** Field names from a Redmine "X cannot be blank" refusal, e.g. ["Pmo module"]. */
   R.blankFieldNames = (message) => [...String(message || '').matchAll(/(?:^|[:;]\s*)([^:;]+?) cannot be blank/gi)].map((m) => m[1].trim());

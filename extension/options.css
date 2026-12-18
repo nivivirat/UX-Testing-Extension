@@ -283,3 +283,9 @@ details.fold[open] > summary .chev { transform: rotate(180deg); }
 .rtext { margin: 12px 20px 20px; padding: 14px 16px; background: var(--bg2); border-radius: 8px; box-shadow: var(--ring); font: 13px/1.6 var(--sans); white-space: pre-wrap; color: var(--fg); }
 .rtable td:last-child { width: 1%; }
 @media (max-width: 900px) { .tiles.six { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+/* what Redmine needs */
+.subh.rq { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.rqstat { margin: 8px 24px 4px; font-size: 13px; line-height: 1.5; }
+.wdot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.rqstat .muted { font-size: 12px; }

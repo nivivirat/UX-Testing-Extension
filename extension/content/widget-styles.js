@@ -347,6 +347,8 @@ details.dtech code { font-size: 11px; }
 .mform .dest { font-size: 13px; color: var(--fg); padding: 7px 0; }
 .mform .pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; cursor: pointer; }
 .mform .pick svg { opacity: .55; flex: none; }
+.mform .fld em.req { font-style: normal; font-weight: 400; color: var(--amber); margin-left: 6px; font-size: 11.5px; }
+.mform input.inp.empty { box-shadow: 0 0 0 1px var(--amber); }
 .mform .pick.empty { color: var(--gray9); box-shadow: 0 0 0 1px var(--amber), inset 0 0 0 1px transparent; }
 .dbox.wide .dsub { white-space: normal; }
 .ptools { display: flex; gap: 14px; }

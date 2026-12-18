@@ -180,70 +180,175 @@ function rmDescription(issue) {
 const rmSubject = (issue) => String(issue.title || K.titleFrom(issue.description, issue.element)).slice(0, 250);
 
 /**
- * Extra Redmine custom fields of the issue's project (e.g. "Pmo module").
- * link.extraFields = { [fieldId]: { name, mode: 'ask' | 'fixed' | 'off', value, values, multiple } }
- *  - ask:   chosen per bug in the editor (issue.redmineFields[fieldId])
- *  - fixed: the same value on every bug of this project
+ * Project-specific Redmine fields beyond title/description/severity.
+ * link.extraFields = { [key]: { name, kind, param?, type, mode, value, values, multiple, required } }
+ *  - key: a custom field id ("12") or "core:<param>" for a built-in field (e.g. "core:category_id")
+ *  - type: list | date | number | text      values: ["A", "B"] or [{ v: 7, label: "Sprint 3" }]
+ *  - mode: ask (chosen per bug in the editor) | fixed (same value for every bug) | today | off
  */
+const todayIso = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+function rmFieldValue(f, picked) {
+  let v = f.mode === 'fixed' ? f.value : f.mode === 'today' ? todayIso() : picked;
+  if (v == null || v === '' || (Array.isArray(v) && !v.length)) return null;
+  if (f.type === 'number' && !Array.isArray(v)) v = Number(v);
+  if (f.multiple && !Array.isArray(v)) v = [v];
+  return v;
+}
 function rmExtraFields(link, issue) {
   const fields = [];
+  const core = {};
   const missing = [];
-  for (const [id, f] of Object.entries(link.extraFields || {})) {
-    if (!f || f.mode === 'off' || (link.severityField && String(link.severityField.id) === String(id))) continue;
-    let v = f.mode === 'fixed' ? f.value : (issue.redmineFields || {})[id];
-    const empty = v == null || v === '' || (Array.isArray(v) && !v.length);
-    if (empty) {
+  for (const [key, f] of Object.entries(link.extraFields || {})) {
+    if (!f || f.mode === 'off' || (link.severityField && String(link.severityField.id) === String(key))) continue;
+    const v = rmFieldValue(f, (issue.redmineFields || {})[key]);
+    if (v == null) {
       if (f.mode === 'ask') missing.push(f.name);
       continue;
     }
-    if (f.multiple && !Array.isArray(v)) v = [v];
-    fields.push({ id: Number(id), value: v });
+    if (key.startsWith('core:')) core[f.param || key.slice(5)] = v;
+    else fields.push({ id: Number(key), value: v });
   }
-  return { fields, missing };
+  return { fields, core, missing };
 }
 
-/** After a "cannot be blank" refusal: switch those fields to "ask per bug" for the project. Returns the names it now asks for. */
-async function rmRequireFields(issue, link, names) {
-  const cfg = await rmConfig();
-  let setup = null;
-  try {
-    setup = await RM.projectSetup(cfg, link.projectId);
-  } catch {
-    /* fall back to fields already known */
+/** The create request for a bug (without screenshots). `sample` fills "ask" fields with a valid example (for the check). */
+function rmIssuePayload(cfg, link, issue, sample = false) {
+  const payload = { project_id: link.projectId, subject: rmSubject(issue), description: rmDescription(issue) };
+  if (link.trackerId) payload.tracker_id = link.trackerId;
+  const pr = cfg.priority && cfg.priority[issue.severity || 'medium'];
+  if (pr) payload.priority_id = pr;
+  const sevVal = rmSeverityValue(link, issue.severity);
+  const cf = [];
+  if (link.severityField && link.severityField.id && sevVal) cf.push({ id: link.severityField.id, value: sevVal });
+  let picked = issue.redmineFields || {};
+  if (sample) {
+    picked = {};
+    for (const [key, f] of Object.entries(link.extraFields || {})) {
+      if (f.mode !== 'ask') continue;
+      const first = (f.values || [])[0];
+      picked[key] = f.type === 'date' ? todayIso() : f.type === 'number' ? 1 : first != null ? (typeof first === 'object' ? first.v : first) : 'Test';
+    }
   }
+  const { fields, core, missing } = rmExtraFields(link, { ...issue, redmineFields: picked });
+  cf.push(...fields.filter((f) => !cf.some((x) => x.id === f.id)));
+  if (cf.length) payload.custom_fields = cf;
+  if (link.assigneeId) payload.assigned_to_id = link.assigneeId;
+  Object.assign(payload, core);
+  return { payload, missing };
+}
+
+/**
+ * Turn Redmine's "X cannot be blank" labels into fields of the project. Severity-like fields are filled
+ * from the bug's severity, a list with one choice or "today" for a start date is set automatically, and
+ * anything else is asked for on each bug. Returns { extra, sevPatch, known, auto, unknown }.
+ */
+function rmResolveRequired(link, names, setup, lists) {
   const extra = { ...(link.extraFields || {}) };
   const known = [];
   const auto = [];
+  const unknown = [];
   let sevPatch = null;
+  const fields = (setup && setup.fields) || [];
   for (const name of names) {
     const lc = name.toLowerCase();
-    // Severity-like fields are filled from the bug's own severity — no need to ask the tester.
-    const sev = /severity|criticality|impact/i.test(name) && setup && setup.fields.find((x) => x.name.toLowerCase() === lc && x.values.length);
-    if (sev) {
-      const map = { ...RM.defaultSeverityMap(sev.values), ...((link.severityField && link.severityField.id === sev.id && link.severityMap) || {}) };
+    const custom = fields.find((x) => x.name.toLowerCase() === lc);
+    // Severity-like custom field → from the bug's own severity.
+    if (custom && /severity|criticality|impact/i.test(name) && custom.values.length) {
+      const map = { ...RM.defaultSeverityMap(custom.values), ...((link.severityField && link.severityField.id === custom.id && link.severityMap) || {}) };
       if (Object.values(map).some(Boolean)) {
-        sevPatch = { severityField: { id: sev.id, name: sev.name }, severityMap: map, severityFieldChosen: true };
-        delete extra[sev.id];
-        auto.push(sev.name);
+        sevPatch = { severityField: { id: custom.id, name: custom.name }, severityMap: map, severityFieldChosen: true };
+        delete extra[custom.id];
+        auto.push(custom.name);
         continue;
       }
     }
-    let id = Object.keys(extra).find((k) => String(extra[k].name || '').toLowerCase() === lc);
-    const f = setup && setup.fields.find((x) => x.name.toLowerCase() === lc);
-    if (!id && f) id = String(f.id);
-    if (!id) continue;
-    extra[id] = { ...(extra[id] || {}), name: (f && f.name) || extra[id].name || name, mode: extra[id] && extra[id].mode === 'fixed' && extra[id].value ? 'fixed' : 'ask', values: (f && f.values) || extra[id].values || [], multiple: !!((f && f.multiple) || (extra[id] && extra[id].multiple)) };
-    known.push(extra[id].name);
-  }
-  if (known.length || auto.length) {
-    const ps = await K.db.getProjects();
-    const p = ps.find((x) => x.id === K.db.projectOf(issue));
-    if (p && p.redmine) {
-      p.redmine = { ...p.redmine, ...(sevPatch || {}), extraFields: extra };
-      await K.db.saveProjects(ps);
+    // Built-in field made compulsory by the project's workflow (Category, Target version, dates…).
+    const def = !custom && RM.coreField(name);
+    if (def) {
+      const key = 'core:' + def.param;
+      const values = def.source ? (lists && lists[def.source]) || [] : [];
+      const was = extra[key] || {};
+      let mode = was.mode && was.mode !== 'off' ? was.mode : def.mode || 'ask';
+      let value = was.value != null && was.value !== '' ? was.value : def.value || '';
+      if (def.type === 'list' && values.length === 1 && mode === 'ask') {
+        mode = 'fixed';
+        value = values[0].v;
+      }
+      extra[key] = { name: def.name, kind: 'core', param: def.param, type: def.type, mode, value, values, required: true };
+      (mode === 'ask' ? known : auto).push(def.name);
+      continue;
     }
+    // Any other custom field → ask on each bug (keep a fixed value if one was chosen).
+    let key = Object.keys(extra).find((k) => String((extra[k] || {}).name || '').toLowerCase() === lc);
+    if (!key && custom) key = String(custom.id);
+    if (!key) {
+      unknown.push(name);
+      continue;
+    }
+    const was = extra[key] || {};
+    const fixed = was.mode === 'fixed' && was.value;
+    extra[key] = {
+      ...was,
+      name: (custom && custom.name) || was.name || name,
+      kind: 'custom',
+      type: was.type || 'list',
+      mode: fixed ? 'fixed' : 'ask',
+      values: (custom && custom.values) || was.values || [],
+      multiple: !!((custom && custom.multiple) || was.multiple),
+      required: true,
+    };
+    if (!extra[key].values.length) extra[key].type = 'text';
+    (fixed ? auto : known).push(extra[key].name);
   }
-  return { known, auto, unknown: names.filter((n) => !known.includes(n) && !auto.includes(n)) };
+  return { extra, sevPatch, known, auto, unknown };
+}
+
+async function rmSaveLink(pid, patch) {
+  const ps = await K.db.getProjects();
+  const p = ps.find((x) => x.id === pid);
+  if (!p || !p.redmine) return null;
+  p.redmine = { ...p.redmine, ...patch };
+  await K.db.saveProjects(ps);
+  return p.redmine;
+}
+
+/**
+ * Find out what Redmine requires for a new bug in this project — without creating one — and set the
+ * project up for it. Runs when a project is linked, from Settings, and before the first bug is sent.
+ */
+async function rmCheckProject(pid) {
+  const cfg = await rmConfig();
+  if (!cfg) throw new Error('Redmine is not set up — add it in Settings → Redmine.');
+  const project = (await K.db.getProjects()).find((p) => p.id === pid);
+  let link = project && project.redmine && project.redmine.projectId ? project.redmine : null;
+  if (!link) throw new Error('This project is not linked to a Redmine project yet.');
+  const [setup, lists] = await Promise.all([RM.projectSetup(cfg, link.projectId).catch(() => null), RM.projectLists(cfg, link.projectId)]);
+  const probe = { id: 'CHECK', title: 'check', description: 'Requirement check from KHDA Visual QA — not saved.', severity: 'medium', page: {}, scope: { level: 'instance' } };
+  // 1. What is missing or not accepted?
+  const first = await RM.checkRequired(cfg, rmIssuePayload(cfg, link, probe, true).payload);
+  if (first.createdId) throw new Error(`Unexpected: Redmine created #${first.createdId} during the check. Please delete it in Redmine.`);
+  const r = rmResolveRequired(link, first.blank, setup, lists);
+  // keep list choices for built-in fields fresh
+  for (const [key, f] of Object.entries(r.extra)) if (key.startsWith('core:') && RM.coreField(f.name) && RM.coreField(f.name).source) f.values = lists[RM.coreField(f.name).source] || f.values;
+  link = await rmSaveLink(pid, { ...(r.sevPatch || {}), extraFields: r.extra });
+  // 2. Confirm: with the fields now set up, does Redmine accept a bug?
+  const second = await RM.checkRequired(cfg, rmIssuePayload(cfg, link, probe, true).payload);
+  const required = [...new Set([...(link.requiredCheck ? link.requiredCheck.required : []), ...first.blank])];
+  const check = {
+    at: K.isoLocal(),
+    trackerId: link.trackerId || null,
+    required,
+    ask: Object.values(link.extraFields || {}).filter((f) => f.required && f.mode === 'ask').map((f) => f.name),
+    unknown: [...new Set([...r.unknown, ...second.blank])],
+    invalid: second.invalid,
+    other: second.other,
+    ok: !second.blank.length && !second.invalid.length && !second.other.length,
+  };
+  await rmSaveLink(pid, { requiredCheck: check });
+  return check;
 }
 
 /**
@@ -264,18 +369,27 @@ function rmSeverityValue(link, severity) {
 /** Create the Redmine issue (with screenshots) or update its subject/description. Mutates issue.redmine. */
 async function rmPush(issue, retried = false) {
   const cfg = await rmConfig();
-  const link = cfg && (await rmLink(issue));
+  let link = cfg && (await rmLink(issue));
   if (!cfg || !link) return { skipped: true };
-  const subject = rmSubject(issue);
-  const description = rmDescription(issue);
-  const { fields: extra, missing } = rmExtraFields(link, issue);
+  const pid = K.db.projectOf(issue);
   if (issue.redmine && issue.redmine.id) {
-    const upd = { subject, description, notes: 'Description updated from KHDA Visual QA.' };
-    if (extra.length) upd.custom_fields = extra;
+    const { fields, core } = rmExtraFields(link, issue);
+    const upd = { subject: rmSubject(issue), description: rmDescription(issue), notes: 'Description updated from KHDA Visual QA.', ...core };
+    if (fields.length) upd.custom_fields = fields;
     await RM.updateIssue(cfg, issue.redmine.id, upd);
     issue.redmine = { ...issue.redmine, syncedAt: K.isoLocal(), error: null };
     return { updated: issue.redmine.id };
   }
+  // First bug for this project (or its tracker changed): ask Redmine what it requires before sending.
+  if (!link.requiredCheck || link.requiredCheck.trackerId !== (link.trackerId || null)) {
+    try {
+      await rmCheckProject(pid);
+      link = await rmLink(issue);
+    } catch {
+      /* the create below reports any problem */
+    }
+  }
+  const { payload, missing } = rmIssuePayload(cfg, link, issue);
   if (missing.length) throw new Error(`Choose ${missing.map((n) => `“${n}”`).join(' and ')} for this bug — open it, pick a value and save.`);
   const uploads = [];
   if (cfg.attach !== false) {
@@ -289,35 +403,30 @@ async function rmPush(issue, retried = false) {
       uploads.push({ token: await RM.upload(cfg, await rmImage(b, max, type), filename), filename, content_type: type });
     }
   }
-  const payload = { project_id: link.projectId, subject, description };
   if (uploads.length) payload.uploads = uploads;
-  if (link.trackerId) payload.tracker_id = link.trackerId;
-  const pr = cfg.priority && cfg.priority[issue.severity || 'medium'];
-  if (pr) payload.priority_id = pr;
-  // Project-specific: severity custom field (e.g. "Severity" = Major) and default assignee.
-  const sevVal = rmSeverityValue(link, issue.severity);
-  const cf = [];
-  if (link.severityField && link.severityField.id && sevVal) cf.push({ id: link.severityField.id, value: sevVal });
-  cf.push(...extra.filter((f) => !cf.some((x) => x.id === f.id)));
-  if (cf.length) payload.custom_fields = cf;
-  if (link.assigneeId) payload.assigned_to_id = link.assigneeId;
   let created;
   try {
     created = await RM.createIssue(cfg, payload);
   } catch (e) {
-    // "Pmo module cannot be blank": a required field we don't send yet. Detect it, ask for it on every
-    // bug of this project from now on, and tell the tester exactly what to do.
     const names = RM.blankFieldNames(e.message);
-    if (!names.length) throw e;
-    const { known, auto, unknown } = await rmRequireFields(issue, link, names);
-    // Severity was the only thing missing and is now set up: send again straight away.
-    if (!retried && auto.length && !known.length && !unknown.length) return rmPush(issue, true);
+    if (!names.length || retried) {
+      if (names.length) throw new Error(`Redmine still needs ${names.map((n) => `“${n}”`).join(' and ')} — check Settings → this project → Redmine.`);
+      throw e;
+    }
+    // Something new is required (the project's rules changed): learn it, then retry or ask.
+    let check = null;
+    try {
+      check = await rmCheckProject(pid);
+    } catch {
+      /* fall through */
+    }
+    const after = rmIssuePayload(cfg, await rmLink(issue), issue);
+    if (!after.missing.length && !(check && check.unknown.length)) return rmPush(issue, true);
+    const need = after.missing.length ? after.missing : (check && check.unknown) || names;
     throw new Error(
-      known.length
-        ? `Redmine needs ${known.map((n) => `“${n}”`).join(' and ')} for this project. Open the bug, choose it and save again.`
-        : !unknown.length && auto.length
-          ? `Redmine needs “${auto[0]}”, but no ${auto[0]} value is chosen for “${K.severityLabel(issue.severity || 'medium')}” bugs — pick one in Settings → Redmine → this project.`
-          : `Redmine needs ${(unknown.length ? unknown : names).map((n) => `“${n}”`).join(' and ')}, which isn't set up here yet — open Settings → Redmine and set it for this project.`
+      after.missing.length
+        ? `Redmine needs ${need.map((n) => `“${n}”`).join(' and ')} for this project. Open the bug, choose it and save again.`
+        : `Redmine needs ${need.map((n) => `“${n}”`).join(' and ')}, which the extension can't fill in — open Settings → this project → Redmine.`
     );
   }
   const st = created.status || {};
@@ -713,6 +822,10 @@ const handlers = {
   async redmineTrackers({ projectId }) {
     const cfg = await K.db.getMeta('redmine');
     return RM.projectTrackers(cfg, projectId);
+  },
+  /** Settings: ask Redmine what this project requires (no bug is created) and set the fields up. */
+  async redmineCheckProject({ projectId }) {
+    return rmCheckProject(projectId);
   },
   async redmineProjectSetup({ projectId }) {
     const cfg = await K.db.getMeta('redmine');

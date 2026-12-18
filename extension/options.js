@@ -103,6 +103,8 @@
             out.push({ level: 'warn', text: `No Redmine Severity value for ${missing.map((m) => m.l).join(', ')} — the nearest level's value is used.`, fix: 'redmine' });
           else if (missing.length === 4) out.push({ level: 'warn', text: 'No Severity values chosen — Redmine may refuse these bugs.', fix: 'redmine' });
         }
+        const ck = link.requiredCheck;
+        if (ck && !ck.ok) out.push({ level: 'warn', text: 'Redmine needs something for new bugs that isn’t set up yet — see “What Redmine needs” below.', fix: 'redmine' });
         const ask = Object.values(link.extraFields || {}).filter((f) => f && f.mode === 'ask');
         if (ask.length) out.push({ level: 'info', text: `Asks for ${ask.map((f) => f.name).join(', ')} on each bug.` });
       }
@@ -367,7 +369,7 @@
         </div>
         <div data-h="sevmap"></div>
         <div data-h="extra"></div>`;
-      vselect(box.querySelector('[data-h="tracker"]'), { options: T.map((t) => ({ value: t.id, label: t.name })), value: tId, onChange: (v) => save({ trackerId: v, trackerName: (T.find((t) => t.id === v) || {}).name }) });
+      vselect(box.querySelector('[data-h="tracker"]'), { options: T.map((t) => ({ value: t.id, label: t.name })), value: tId, onChange: async (v) => { await save({ trackerId: v, trackerName: (T.find((t) => t.id === v) || {}).name }); drawExtra(true); } });
       vselect(box.querySelector('[data-h="assign"]'), {
         options: [{ value: '', label: 'Nobody — let the team triage' }, ...M.map((m) => ({ value: m.id, label: m.name, sub: m.roles }))],
         value: link.assigneeId || '',
@@ -403,50 +405,92 @@
           });
       };
 
-      // Other custom fields (e.g. "Pmo module"): ask for each bug, one value for all, or don't send.
-      // First time: fields filled on almost every existing bug are most likely required → "Ask for each bug".
-      const drawExtra = async () => {
+      // ---- What Redmine requires for this project, and every other field it offers ----
+      // Redmine is asked directly (a request with an empty title, which it always refuses, so nothing is
+      // created); its answer lists every field it needs. Required fields are set up automatically where
+      // possible (severity, a list with one choice, today's date) and otherwise asked for on each bug.
+      const optsOf = (f) => (f.values || []).map((x) => (x && typeof x === 'object' ? { v: x.v, label: x.label } : { v: x, label: String(x) }));
+      const drawExtra = async (runCheck = true) => {
         const el = box.querySelector('[data-h="extra"]');
         const sevId = link.severityField && link.severityField.id;
-        const X = setup.fields.filter((f) => f.id !== sevId && !f.elsewhere);
-        const elsewhere = setup.fields.filter((f) => f.id !== sevId && f.elsewhere);
-        const all = [...X, ...elsewhere];
-        if (!all.length) return (el.innerHTML = '');
+        // detected custom fields → entries (first time: filled on ~all recent bugs → "ask")
         const extra = { ...(link.extraFields || {}) };
         let changed = !link.extraFields;
-        for (const f of all) {
+        for (const f of setup.fields.filter((x) => x.id !== sevId)) {
           const was = extra[f.id];
           if (!was) {
-            extra[f.id] = { name: f.name, mode: f.usedOn >= 0.9 ? 'ask' : 'off', value: '', values: f.values, multiple: f.multiple };
+            extra[f.id] = { name: f.name, kind: 'custom', type: f.values.length ? 'list' : 'text', mode: !f.elsewhere && f.usedOn >= 0.9 ? 'ask' : 'off', value: '', values: f.values, multiple: f.multiple, elsewhere: !!f.elsewhere };
             changed = true;
           } else if (JSON.stringify(was.values || []) !== JSON.stringify(f.values) || was.name !== f.name) {
-            extra[f.id] = { ...was, name: f.name, values: f.values, multiple: f.multiple };
+            extra[f.id] = { ...was, name: f.name, values: f.values, multiple: f.multiple, type: was.type || (f.values.length ? 'list' : 'text') };
             changed = true;
           }
         }
         if (changed) await save({ extraFields: extra });
-        const rowFor = (f) =>
-          `<div class="fl">${esc(f.name)}${f.usedOn >= 0.9 ? '<span class="opt req">Likely required</span>' : ''}</div><div class="fc"><div data-x="${f.id}"></div><small class="muted">${
-            f.elsewhere ? 'Used in other Redmine projects' : f.usedOn ? `Filled on ${Math.round(f.usedOn * 100)}% of this project's recent bugs` : 'Not used on recent bugs'
-          }</small></div>`;
-        el.innerHTML = `<div class="sub"><div class="subh"><b>Other Redmine fields</b><p class="muted">Required fields (like a module) must be filled, or Redmine refuses the bug.</p></div>
-          ${X.length ? `<div class="fgrid">${X.map(rowFor).join('')}</div>` : '<p class="muted pad" style="padding-top:8px">No other fields are used in this Redmine project.</p>'}
-          ${elsewhere.length ? `<details class="more"><summary>${elsewhere.length} more field${elsewhere.length === 1 ? '' : 's'} from other projects</summary><div class="fgrid">${elsewhere.map(rowFor).join('')}</div></details>` : ''}</div>`;
-        for (const f of all)
-          vselect(el.querySelector(`[data-x="${f.id}"]`), {
-            options: [
-              { value: 'ask', label: 'Ask for each bug', sub: 'picker in the editor' },
-              { value: 'off', label: "Don't send" },
-              ...f.values.map((v) => ({ value: 'v:' + v, label: `Always “${v}”` })),
-            ],
-            value: extra[f.id].mode === 'fixed' ? 'v:' + extra[f.id].value : extra[f.id].mode,
-            search: f.values.length > 7,
+        const ck = link.requiredCheck;
+        const entries = Object.entries(link.extraFields || {}).filter(([k]) => String(k) !== String(sevId));
+        const req = entries.filter(([, f]) => f.required);
+        const opt = entries.filter(([, f]) => !f.required && !f.elsewhere);
+        const elsewhere = entries.filter(([, f]) => !f.required && f.elsewhere);
+        const status = runCheck
+          ? '<span class="spin"></span> Asking Redmine what a new bug needs…'
+          : !ck
+            ? 'Not checked yet.'
+            : ck.ok
+              ? `<span class="okdot"></span>Redmine accepts bugs from this project with these settings. <span class="muted">Checked ${esc(String(ck.at).slice(0, 16).replace('T', ' '))}</span>`
+              : `<span class="wdot"></span>${[
+                  ck.unknown.length ? `Redmine also needs ${ck.unknown.map((n) => `“${esc(n)}”`).join(', ')}, which can't be filled in from here.` : '',
+                  ck.invalid.length ? `Redmine doesn't accept the value chosen for ${ck.invalid.map((n) => `“${esc(n)}”`).join(', ')}.` : '',
+                  ck.other.length ? esc(ck.other.join(' · ')) : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}`;
+        const rowFor = ([k, f]) =>
+          `<div class="fl">${esc(f.name)}${f.required ? '<span class="opt req">Required by Redmine</span>' : ''}${k.startsWith('core:') ? '<span class="opt">Redmine field</span>' : ''}</div><div class="fc"><div data-x="${esc(k)}"></div>${
+            !f.required && !k.startsWith('core:') ? `<small class="muted">${f.elsewhere ? 'Used in other Redmine projects' : 'Optional in this project'}</small>` : ''
+          }</div>`;
+        el.innerHTML = `<div class="sub">
+            <div class="subh rq"><div><b>What Redmine needs for a new bug</b><p class="muted">Checked directly with Redmine — no bug is created.</p></div><button type="button" class="btn sm" data-recheck>Check again</button></div>
+            <p class="rqstat">${status}</p>
+            ${req.length ? `<div class="fgrid">${req.map(rowFor).join('')}</div>` : ck && !runCheck ? '<p class="muted pad" style="padding-top:0">Nothing beyond the title, description and severity.</p>' : ''}
+            ${opt.length ? `<details class="more"${req.length ? '' : ' open'}><summary>${opt.length} optional field${opt.length === 1 ? '' : 's'}</summary><div class="fgrid">${opt.map(rowFor).join('')}</div></details>` : ''}
+            ${elsewhere.length ? `<details class="more"><summary>${elsewhere.length} field${elsewhere.length === 1 ? '' : 's'} from other projects</summary><div class="fgrid">${elsewhere.map(rowFor).join('')}</div></details>` : ''}
+          </div>`;
+        for (const [k, f] of entries) {
+          const host = el.querySelector(`[data-x="${CSS.escape(k)}"]`);
+          if (!host) continue;
+          const o = optsOf(f);
+          const choices = [];
+          if (f.type === 'date') choices.push({ value: 'today', label: 'Today’s date', sub: 'filled in automatically' });
+          choices.push({ value: 'ask', label: 'Ask for each bug', sub: 'in the editor' });
+          if (!f.required) choices.push({ value: 'off', label: "Don't send" });
+          choices.push(...o.map((x) => ({ value: 'v:' + x.v, label: `Always “${x.label}”` })));
+          vselect(host, {
+            options: choices,
+            value: f.mode === 'fixed' ? 'v:' + f.value : f.mode,
+            search: o.length > 7,
             onChange: async (v) => {
               const now = { ...(link.extraFields || {}) };
-              now[f.id] = { ...now[f.id], ...(String(v).startsWith('v:') ? { mode: 'fixed', value: String(v).slice(2) } : { mode: v, value: '' }) };
+              now[k] = { ...now[k], ...(String(v).startsWith('v:') ? { mode: 'fixed', value: String(v).slice(2) } : { mode: v, value: '' }) };
               await save({ extraFields: now });
             },
           });
+        }
+        el.querySelector('[data-recheck]').onclick = () => drawExtra(true);
+        if (!runCheck) return;
+        try {
+          await send('redmineCheckProject', { projectId: p.id });
+        } catch (err) {
+          const st = el.querySelector('.rqstat');
+          if (st) st.innerHTML = `<span class="wdot"></span>${esc(err.message)}`;
+          return;
+        }
+        if (cur !== p.id) return;
+        const fresh = (await db.getProjects()).find((x) => x.id === p.id);
+        Object.assign(link, (fresh && fresh.redmine) || {});
+        drawSev();
+        drawExtra(false);
+        $('pdHealth').innerHTML = healthHtml(health(fresh, c), true);
       };
       drawSev();
       await drawExtra();
